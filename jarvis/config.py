@@ -79,6 +79,21 @@ class Config:
             u.strip() for u in (_env("MONITOR_HTTP_URLS", "") or "").split(",") if u.strip()
         ]
     )
+    monitor_log_files: list[str] = field(
+        default_factory=lambda: [
+            p.strip() for p in (_env("MONITOR_LOG_FILES", "") or "").split(",") if p.strip()
+        ]
+    )
+    # Regexes marking a log line as an error. Empty -> logscan.DEFAULT_PATTERNS.
+    monitor_log_patterns: list[str] = field(
+        default_factory=lambda: [
+            p.strip() for p in (_env("MONITOR_LOG_PATTERNS", "") or "").split("|||") if p.strip()
+        ]
+    )
+    # New matching lines in one scan before it's worth an incident.
+    monitor_log_threshold: int = field(
+        default_factory=lambda: int(_env("MONITOR_LOG_THRESHOLD", "3") or "3")
+    )
 
     def __post_init__(self) -> None:
         if self.llm_backend not in ("claude", "ollama"):

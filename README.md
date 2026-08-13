@@ -30,12 +30,21 @@ jarvis/
 works the same either way. Not every Ollama model supports tool calling; models like
 `llama3.1` and `qwen2.5` do.
 
-**What it watches:** disk usage, memory usage, systemd services, and HTTP endpoints. Each
-problem has a stable key (`disk`, `service:nginx`, `http:<url>`) that identifies it across
-checks — alerts fire once per problem, not once per check, even though the description
-("Disk usage is at 91.3%") changes every time. When a problem clears on its own the
-incident auto-resolves, so a recurrence next month alerts you again instead of being
-silently swallowed by a stale open incident.
+**What it watches:** disk usage, memory usage, systemd services, HTTP endpoints, and log
+files. Each problem has a stable key (`disk`, `service:nginx`, `http:<url>`, `log:<path>`)
+that identifies it across checks — alerts fire once per problem, not once per check, even
+though the description ("Disk usage is at 91.3%") changes every time. When a problem clears
+on its own the incident auto-resolves, so a recurrence next month alerts you again instead
+of being silently swallowed by a stale open incident.
+
+**Memory:** chat and voice share one conversation that persists across restarts, so Jarvis
+still knows what you told it last week. History is capped in context and pruned on disk.
+`python -m jarvis.cli forget` erases it.
+
+**Log watching:** set `MONITOR_LOG_FILES` and Jarvis tails them for error patterns, reading
+only what's new since the last check (positions survive restarts, and rotation is detected).
+It starts watching from the end of each file, so it won't alert you about last month's
+errors on first run.
 
 **Safety model:** the agent's shell tool always previews a command
 (`confirmed=false`, dry run) before it can run it for real. During autonomous
@@ -84,6 +93,7 @@ with the disk fix").
      https://brave.com/search/api/.
    - `MONITOR_SERVICES` — comma-separated systemd services to watch (e.g. `nginx,postgresql`).
    - `MONITOR_HTTP_URLS` — comma-separated URLs to ping (e.g. `https://example.com/health`).
+   - `MONITOR_LOG_FILES` / `MONITOR_LOG_PATTERNS` / `MONITOR_LOG_THRESHOLD` — log watching.
    - `MONITOR_DISK_THRESHOLD_PCT` / `MONITOR_MEMORY_THRESHOLD_PCT` /
      `MONITOR_INTERVAL_SECONDS` — tune the health checks.
    - For voice mode: `VOSK_MODEL_PATH` pointing at a downloaded model from
@@ -189,3 +199,12 @@ they need real audio hardware; test them by running `jarvis listen` locally.
   design is a safety net, not a substitute for reading what it's about to do.
 - `MONITOR_SERVICES` checks use `systemctl is-active`, so it currently targets Linux hosts
   running systemd.
+- **Log content is untrusted input.** Anyone who can cause a logged error (including via a
+  public web request) can write text into a watched log, and that text reaches the model
+  when it diagnoses the problem. Samples are stripped of control characters and fenced as
+  explicitly untrusted data in the prompt, and the real backstop is unchanged: a proposed
+  fix only ever runs after you approve it. Still — read fixes proposed from log-derived
+  incidents before replying YES, and prefer watching logs only you can write to.
+- Conversation history is stored unencrypted in the SQLite database, so anything you tell
+  Jarvis lives on disk until you run `jarvis forget`. Keep the database file readable only
+  by the account Jarvis runs as.

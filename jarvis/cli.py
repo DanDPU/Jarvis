@@ -13,9 +13,14 @@ from jarvis.monitor import HealthMonitor
 from jarvis.storage import Storage
 
 
+# Chat and voice share one conversation, so what you type is remembered when you
+# later speak, and both survive a restart.
+USER_CONVERSATION_ID = "user"
+
+
 def _build_agent() -> tuple[JarvisAgent, Storage]:
     storage = Storage(CONFIG.db_path)
-    agent = JarvisAgent(CONFIG, storage)
+    agent = JarvisAgent(CONFIG, storage, conversation_id=USER_CONVERSATION_ID)
     return agent, storage
 
 
@@ -56,6 +61,12 @@ def cmd_listen(args: argparse.Namespace) -> None:  # noqa: ARG001
         run_voice_loop(CONFIG, agent)
     finally:
         monitor.stop()
+
+
+def cmd_forget(args: argparse.Namespace) -> None:  # noqa: ARG001
+    agent, _ = _build_agent()
+    removed = agent.forget()
+    print(f"Cleared {removed} stored message(s). Jarvis has no memory of prior conversations.")
 
 
 def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
@@ -130,6 +141,11 @@ def main() -> None:
         "daemon", help="Run the monitor continuously with no interactive input (for systemd)."
     )
     daemon_parser.set_defaults(func=cmd_daemon)
+
+    forget_parser = subparsers.add_parser(
+        "forget", help="Erase stored conversation history."
+    )
+    forget_parser.set_defaults(func=cmd_forget)
 
     args = parser.parse_args()
     args.func(args)

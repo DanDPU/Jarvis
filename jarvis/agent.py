@@ -13,7 +13,7 @@ from jarvis.config import Config
 from jarvis.llm.base import LLMBackend, Msg
 from jarvis.llm.claude_backend import ClaudeBackend
 from jarvis.llm.ollama_backend import OllamaBackend
-from jarvis.storage import Storage
+from jarvis.storage import ConversationStore, Storage
 from jarvis.tools.incidents import IncidentsTool
 from jarvis.tools.incidents import TOOL_SCHEMAS as INCIDENT_SCHEMAS
 from jarvis.tools.notify import Notifier
@@ -51,11 +51,23 @@ def build_backend(config: Config) -> LLMBackend:
 
 
 class JarvisAgent:
-    def __init__(self, config: Config, storage: Storage, on_tool_call: Callable[[str, dict], None] | None = None):
+    def __init__(
+        self,
+        config: Config,
+        storage: Storage,
+        on_tool_call: Callable[[str, dict], None] | None = None,
+        conversation_id: str | None = None,
+    ):
+        """conversation_id enables persistence: history is restored on startup and
+        every turn is written back. The monitor deliberately passes None -- its
+        diagnoses are one-shot and shouldn't accumulate."""
         self.config = config
         self.backend = build_backend(config)
         self.messages: list[Msg] = []
         self.on_tool_call = on_tool_call
+        self.conversation = (
+            ConversationStore(storage, conversation_id) if conversation_id else None
+        )
 
         self.reminders_tool = RemindersTool(storage)
         self.system_tool = SystemTool(config.monitor_services)
@@ -87,14 +99,44 @@ class JarvisAgent:
         for schema in INCIDENT_SCHEMAS:
             self._dispatch_table[schema["name"]] = self.incidents_tool.dispatch
 
+        if self.conversation:
+            self._restore_history()
+
+    def _restore_history(self) -> None:
+        """Reload recent turns from disk so Jarvis remembers across restarts."""
+        rows = self.conversation.load(self.config.max_history_messages)
+        self.messages = [Msg.from_row(row) for row in rows]
+        # A stored window can begin mid-exchange; reuse the same invariant the
+        # live loop enforces rather than sending an invalid opening turn.
+        self._trim_history()
+        if self.messages:
+            logger.info("Restored %s messages of conversation history.", len(self.messages))
+
+    def _append(self, msg: Msg) -> None:
+        self.messages.append(msg)
+        if self.conversation:
+            self.conversation.append(msg.to_row())
+
     def reset(self) -> None:
-        """Clear conversation history, starting a fresh conversation."""
+        """Clear in-memory history, starting a fresh conversation.
+
+        Persisted history is left alone -- this is used between monitor
+        diagnoses, not to forget what the user told you. Use forget() for that.
+        """
         self.messages = []
+
+    def forget(self) -> int:
+        """Erase this conversation from memory and disk."""
+        self.messages = []
+        return self.conversation.clear() if self.conversation else 0
 
     def send(self, user_text: str) -> str:
         """Send a user message and run the tool-use loop to completion, returning Jarvis's reply."""
-        self.messages.append(Msg(role="user", content=user_text))
-        return self._run_loop()
+        self._append(Msg(role="user", content=user_text))
+        reply = self._run_loop()
+        if self.conversation:
+            self.conversation.prune()
+        return reply
 
     def _trim_history(self) -> None:
         """Cap history length without leaving the conversation in an invalid shape.
@@ -116,7 +158,7 @@ class JarvisAgent:
         for _ in range(max(1, self.config.max_tool_iterations)):
             self._trim_history()
             response = self.backend.chat(SYSTEM_PROMPT, self.messages, self.tool_schemas)
-            self.messages.append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
+            self._append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
 
             if not response.tool_calls:
                 return response.text
@@ -125,7 +167,7 @@ class JarvisAgent:
                 if self.on_tool_call:
                     self.on_tool_call(tc.name, tc.input)
                 result = self._dispatch(tc.name, tc.input)
-                self.messages.append(
+                self._append(
                     Msg(role="tool", content=result, tool_call_id=tc.id, tool_name=tc.name)
                 )
 

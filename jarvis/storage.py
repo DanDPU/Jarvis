@@ -27,6 +27,27 @@ CREATE TABLE IF NOT EXISTS incidents (
     resolved_at REAL,
     problem_key TEXT
 );
+
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    tool_calls TEXT,
+    tool_call_id TEXT,
+    tool_name TEXT,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_conversation
+    ON conversation_messages (conversation_id, id);
+
+CREATE TABLE IF NOT EXISTS log_state (
+    path TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL,
+    inode INTEGER,
+    updated_at REAL NOT NULL
+);
 """
 
 
@@ -152,6 +173,23 @@ class Storage:
             rows = conn.execute(query, params).fetchall()
         return [_row_to_incident(r) for r in rows]
 
+    # -- log scan positions --------------------------------------------
+    def get_log_state(self, path: str) -> tuple[int, Optional[int]]:
+        """Returns (offset, inode) for a watched log, or (0, None) if unseen."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM log_state WHERE path = ?", (path,)).fetchone()
+        if row is None:
+            return 0, None
+        return row["offset"], row["inode"]
+
+    def set_log_state(self, path: str, offset: int, inode: Optional[int]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO log_state (path, offset, inode, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(path) DO UPDATE SET offset = ?, inode = ?, updated_at = ?""",
+                (path, offset, inode, time.time(), offset, inode, time.time()),
+            )
+
     def resolve_incident(self, incident_id: int, status: str = "resolved") -> bool:
         with self._connect() as conn:
             cur = conn.execute(
@@ -159,6 +197,70 @@ class Storage:
                 (status, time.time(), incident_id),
             )
             return cur.rowcount > 0
+
+
+class ConversationStore:
+    """Persists conversation turns so chat memory survives a restart.
+
+    Rows are stored as primitives; the Msg <-> row mapping lives on Msg itself.
+    """
+
+    def __init__(self, storage: "Storage", conversation_id: str, keep_last: int = 500):
+        self.storage = storage
+        self.conversation_id = conversation_id
+        self.keep_last = keep_last
+
+    def append(self, row: dict) -> None:
+        with self.storage._connect() as conn:
+            conn.execute(
+                """INSERT INTO conversation_messages
+                   (conversation_id, role, content, tool_calls, tool_call_id, tool_name, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    self.conversation_id,
+                    row["role"],
+                    row["content"],
+                    row["tool_calls"],
+                    row["tool_call_id"],
+                    row["tool_name"],
+                    time.time(),
+                ),
+            )
+
+    def load(self, limit: int) -> list[dict]:
+        """Most recent `limit` rows, oldest first."""
+        if limit <= 0:
+            return []
+        with self.storage._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM (
+                       SELECT * FROM conversation_messages
+                       WHERE conversation_id = ?
+                       ORDER BY id DESC LIMIT ?
+                   ) ORDER BY id ASC""",
+                (self.conversation_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def prune(self) -> None:
+        """Bound on-disk growth; the agent only ever reloads a recent window."""
+        with self.storage._connect() as conn:
+            conn.execute(
+                """DELETE FROM conversation_messages
+                   WHERE conversation_id = ? AND id NOT IN (
+                       SELECT id FROM conversation_messages
+                       WHERE conversation_id = ? ORDER BY id DESC LIMIT ?
+                   )""",
+                (self.conversation_id, self.conversation_id, self.keep_last),
+            )
+
+    def clear(self) -> int:
+        with self.storage._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM conversation_messages WHERE conversation_id = ?",
+                (self.conversation_id,),
+            )
+            return cur.rowcount
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
