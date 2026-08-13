@@ -38,6 +38,23 @@ TOOL_SCHEMAS = [
 ]
 
 
+def execute_incident_fix(storage: Storage, incident_id: int) -> str:
+    """Run an open incident's stored fix and mark it resolved.
+
+    Shared by the chat/voice approval path (IncidentsTool) and the SMS
+    reply-to-approve path, so both enforce identical rules: only open
+    incidents, and only the exact stored command.
+    """
+    incident = storage.get_incident(incident_id)
+    if incident.status != "open":
+        return f"Incident #{incident.id} is not open (status: {incident.status})."
+    if not incident.proposed_fix:
+        return f"Incident #{incident.id} has no proposed fix to run."
+    output = run_shell_command(incident.proposed_fix, confirmed=True)
+    storage.resolve_incident(incident.id, status="resolved")
+    return output
+
+
 class IncidentsTool:
     def __init__(self, storage: Storage):
         self.storage = storage
@@ -57,14 +74,9 @@ class IncidentsTool:
             return "\n".join(lines)
 
         if name == "approve_incident_fix":
-            incident = self.storage.get_incident(int(tool_input["incident_id"]))
-            if incident.status != "open":
-                return f"Incident #{incident.id} is not open (status: {incident.status})."
-            if not incident.proposed_fix:
-                return f"Incident #{incident.id} has no proposed fix to run."
-            output = run_shell_command(incident.proposed_fix, confirmed=True)
-            self.storage.resolve_incident(incident.id, status="resolved")
-            return f"Ran fix for incident #{incident.id}:\n{output}"
+            incident_id = int(tool_input["incident_id"])
+            output = execute_incident_fix(self.storage, incident_id)
+            return f"Ran fix for incident #{incident_id}:\n{output}"
 
         if name == "dismiss_incident":
             ok = self.storage.resolve_incident(int(tool_input["incident_id"]), status="dismissed")

@@ -32,6 +32,18 @@ class Config:
 
     brave_search_api_key: str | None = field(default_factory=lambda: _env("BRAVE_SEARCH_API_KEY"))
 
+    # Inbound SMS webhook (reply-to-approve). The public URL is the exact URL
+    # configured in the Twilio console (ending in /sms); it's what request
+    # signatures are validated against. Without it the webhook rejects all
+    # requests -- it fails closed rather than accepting unverified input.
+    sms_webhook_host: str = field(default_factory=lambda: _env("SMS_WEBHOOK_HOST", "127.0.0.1") or "127.0.0.1")
+    sms_webhook_port: int = field(default_factory=lambda: int(_env("SMS_WEBHOOK_PORT", "5005") or "5005"))
+    sms_webhook_public_url: str | None = field(default_factory=lambda: _env("SMS_WEBHOOK_PUBLIC_URL"))
+    # Dev-only escape hatch: accept requests without a valid Twilio signature.
+    sms_allow_unsigned: bool = field(
+        default_factory=lambda: (_env("SMS_ALLOW_UNSIGNED", "false") or "false").lower() in ("1", "true", "yes")
+    )
+
     wake_word: str = field(default_factory=lambda: (_env("WAKE_WORD", "jarvis") or "jarvis").lower())
     vosk_model_path: str | None = field(default_factory=lambda: _env("VOSK_MODEL_PATH"))
 

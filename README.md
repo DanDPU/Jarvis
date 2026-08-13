@@ -97,6 +97,37 @@ with the disk fix").
    python -m jarvis.cli daemon
    ```
 
+## Approving fixes from your phone
+
+When the monitor finds a problem, the text it sends includes an incident number and a
+proposed fix:
+
+> Jarvis: Service 'nginx' is not active (status: failed). (incident #3)
+> Proposed fix: systemctl restart nginx
+> Reply YES 3 to run it, NO 3 to dismiss, STATUS for all open incidents.
+
+Reply **`YES 3`** and Jarvis runs that stored command and texts you the output — no need
+to walk to a computer. **`NO 3`** dismisses it; **`STATUS`** lists everything open. The
+reply can only ever trigger the exact command already stored on an open incident: there is
+no way to run a new command by texting it.
+
+Setup (on top of the Twilio credentials above):
+
+1. Make the webhook reachable from the internet — either a reverse proxy (nginx/Caddy)
+   in front of `127.0.0.1:5005` with HTTPS, or a tunnel like ngrok while testing.
+2. Set `SMS_WEBHOOK_PUBLIC_URL` in `.env` to the exact public URL ending in `/sms`
+   (e.g. `https://your-host.example.com/sms`).
+3. In the Twilio console: Phone Numbers → your number → Messaging → "A message comes in"
+   → Webhook, POST, that same URL.
+4. Run `python -m jarvis.cli daemon` — it starts the webhook automatically when this is
+   configured.
+
+Security posture, since a text can trigger a shell command: every request must carry a
+valid Twilio signature for that exact URL (no `SMS_WEBHOOK_PUBLIC_URL` set → all requests
+rejected), and only texts from `USER_PHONE_NUMBER` are acted on — anyone else gets no
+response at all. `SMS_ALLOW_UNSIGNED=true` disables signature checks for local testing
+only; never leave it on.
+
 ## Running it always-on (server)
 
 For Jarvis to catch a 3am problem it has to be running at 3am. `deploy/jarvis.service`

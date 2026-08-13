@@ -64,6 +64,25 @@ def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
     monitor = HealthMonitor(CONFIG, storage)
     monitor.start()
 
+    # Reply-to-approve webhook, if inbound SMS is configured.
+    if CONFIG.twilio_auth_token and (CONFIG.sms_webhook_public_url or CONFIG.sms_allow_unsigned):
+        from jarvis.sms_server import run_sms_server
+        from jarvis.tools.notify import Notifier
+
+        notifier = Notifier(
+            CONFIG.twilio_account_sid,
+            CONFIG.twilio_auth_token,
+            CONFIG.twilio_from_number,
+            CONFIG.user_phone_number,
+        )
+        threading.Thread(
+            target=run_sms_server, args=(CONFIG, storage, notifier), daemon=True
+        ).start()
+    else:
+        logging.getLogger("jarvis").info(
+            "SMS webhook not started (set SMS_WEBHOOK_PUBLIC_URL to enable reply-to-approve)."
+        )
+
     stop = threading.Event()
 
     def handle_signal(signum, frame):  # noqa: ANN001, ARG001

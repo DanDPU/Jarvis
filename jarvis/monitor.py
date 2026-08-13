@@ -70,10 +70,10 @@ class HealthMonitor:
             return
 
         open_descriptions = {i.description for i in self.storage.list_incidents(status="open")}
-        for problem in problems:
+        for problem, urgent in problems:
             if problem in open_descriptions:
                 continue  # already being tracked, don't spam the user again
-            self._handle_problem(problem, health)
+            self._handle_problem(problem, health, urgent=urgent)
 
     def _check_due_reminders(self) -> None:
         for reminder in self.storage.list_due_reminders():
@@ -87,20 +87,24 @@ class HealthMonitor:
             # transient send failure retries on the next pass instead of going silent.
             self.storage.mark_reminder_notified(reminder.id)
 
-    def _find_problems(self, health: dict) -> list[str]:
-        problems = []
+    def _find_problems(self, health: dict) -> list[tuple[str, bool]]:
+        """Returns (description, urgent) pairs. A down service is urgent
+        (call + text); a filling disk gets a text."""
+        problems: list[tuple[str, bool]] = []
 
         disk = health.get("disk") or {}
         if disk.get("used_pct", 0) >= self.config.monitor_disk_threshold_pct:
-            problems.append(f"Disk usage is at {disk['used_pct']}%, above the configured threshold.")
+            problems.append(
+                (f"Disk usage is at {disk['used_pct']}%, above the configured threshold.", False)
+            )
 
         for service, status in (health.get("services") or {}).items():
             if status != "active":
-                problems.append(f"Service '{service}' is not active (status: {status}).")
+                problems.append((f"Service '{service}' is not active (status: {status}).", True))
 
         return problems
 
-    def _handle_problem(self, problem: str, health: dict) -> None:
+    def _handle_problem(self, problem: str, health: dict, urgent: bool = False) -> None:
         logger.warning("Health issue detected: %s", problem)
 
         # Each diagnosis is a standalone conversation. Otherwise the fix proposed for
@@ -112,16 +116,50 @@ class HealthMonitor:
             "Autonomous monitoring just detected an issue on the server. "
             f"Issue: {problem}\n\n"
             f"Current health snapshot: {health}\n\n"
-            "Diagnose the likely cause, and propose a single, minimal, safe shell command "
+            "Diagnose the likely cause and propose a single, minimal, safe shell command "
             "that would address it (use run_shell_command with confirmed=false to show the "
-            "plan). Then call notify_user with a short, clear summary of the issue and the "
-            "fix you propose, making clear you're waiting for approval. Set urgent=true if "
-            "this looks serious."
+            "plan -- never confirmed=true). Do NOT send any notifications yourself; the "
+            "monitoring system alerts the user and handles their approval."
         )
         reply = self.agent.send(diagnosis_prompt)
 
         proposed_fix = self._last_proposed_command()
-        self.storage.create_incident(description=problem, diagnosis=reply, proposed_fix=proposed_fix)
+        incident = self.storage.create_incident(
+            description=problem, diagnosis=reply, proposed_fix=proposed_fix
+        )
+        self._notify_incident(incident.id, problem, proposed_fix, urgent)
+
+    def _notify_incident(
+        self, incident_id: int, problem: str, proposed_fix: str | None, urgent: bool
+    ) -> None:
+        """Deterministic alert: sent by the monitor itself, not left to the LLM,
+        so the user always gets the incident id they need to reply with."""
+        if proposed_fix:
+            sms = (
+                f"Jarvis: {problem} (incident #{incident_id})\n"
+                f"Proposed fix: {proposed_fix}\n"
+                f"Reply YES {incident_id} to run it, NO {incident_id} to dismiss, "
+                f"STATUS for all open incidents."
+            )
+        else:
+            sms = (
+                f"Jarvis: {problem} (incident #{incident_id})\n"
+                "I couldn't determine a safe automatic fix; this one needs your eyes. "
+                "Reply STATUS to review open incidents."
+            )
+        try:
+            self.agent.notifier.send_sms(sms)
+            if urgent:
+                self.agent.notifier.make_call(
+                    f"This is Jarvis. {problem} I've texted you the details"
+                    + (
+                        f" and a proposed fix. Reply yes {incident_id} to approve it."
+                        if proposed_fix
+                        else "."
+                    )
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to notify the user about incident #%s", incident_id)
 
     def _last_proposed_command(self) -> str | None:
         for message in reversed(self.agent.messages):
