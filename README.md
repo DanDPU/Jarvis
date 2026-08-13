@@ -55,6 +55,9 @@ with the disk fix").
 
 ## Setup
 
+> Deploying for the first time? **[SETUP.md](SETUP.md)** is a staged runbook with a
+> verification step at each stage. The section below is the reference version.
+
 1. **Install dependencies**
 
    ```bash
