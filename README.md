@@ -1,2 +1,105 @@
 # Jarvis
-jarvis
+
+A personal, autonomous assistant powered by the Claude API, in the spirit of
+Tony Stark's AI. Jarvis can:
+
+- **Chat and take action** — reminders/tasks, web search, running commands on your machine.
+- **Watch your systems** in the background, and when something looks wrong (disk filling
+  up, a service down), it diagnoses the problem, proposes a fix, and **calls or texts you**
+  about it (via Twilio) instead of silently fixing things on its own.
+- **Take the fix, once you approve it** — go to your computer, say the wake word, and tell
+  it to go ahead. It never runs a proposed fix without your explicit approval.
+- **Listen for a wake word** ("Ok Jarvis") and talk to it, fully offline (Vosk + pyttsx3).
+
+## How it fits together
+
+```
+jarvis/
+  agent.py       # Claude tool-use loop — the "brain"
+  monitor.py     # background health checks -> diagnosis -> notify -> wait for approval
+  storage.py     # SQLite: reminders + incidents
+  cli.py         # `jarvis chat` / `jarvis listen` / `jarvis monitor`
+  tools/         # reminders, system health + guarded shell exec, web search, Twilio notify, incidents
+  voice/         # wake word, speech-to-text, text-to-speech (all offline)
+```
+
+**Safety model:** the agent's shell tool always previews a command
+(`confirmed=false`, dry run) before it can run it for real. During autonomous
+monitoring, Jarvis only ever proposes a fix and stores it as an "incident" —
+it texts/calls you with the diagnosis and plan, and only executes once you
+approve that specific incident in conversation (e.g. "Ok Jarvis, go ahead
+with the disk fix").
+
+## Setup
+
+1. **Install dependencies**
+
+   ```bash
+   python3 -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   # Only if you want voice mode (wake word / speech):
+   pip install -r requirements-voice.txt
+   ```
+
+2. **Configure**
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Fill in `.env`:
+   - `ANTHROPIC_API_KEY` — **required**. Get one at https://console.anthropic.com/.
+   - `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` / `USER_PHONE_NUMBER` —
+     optional, but needed for Jarvis to actually call/text you. Without these, notifications
+     are just logged locally. Get a Twilio account + phone number at https://www.twilio.com/.
+   - `BRAVE_SEARCH_API_KEY` — optional, enables the `web_search` tool. Get one at
+     https://brave.com/search/api/.
+   - `MONITOR_SERVICES` — comma-separated systemd services to watch (e.g. `nginx,postgresql`).
+   - `MONITOR_DISK_THRESHOLD_PCT` / `MONITOR_INTERVAL_SECONDS` — tune the health checks.
+   - For voice mode: `VOSK_MODEL_PATH` pointing at a downloaded model from
+     https://alphacephei.com/vosk/models (e.g. `vosk-model-small-en-us-0.15`), and `WAKE_WORD`
+     (defaults to `jarvis`).
+
+3. **Run**
+
+   ```bash
+   # Text chat + background monitoring
+   python -m jarvis.cli chat
+
+   # Voice mode: say "jarvis" (or your configured wake word), then your request
+   python -m jarvis.cli listen
+
+   # One-off health check pass (useful for testing/cron)
+   python -m jarvis.cli monitor
+   ```
+
+## Example: the autonomous flow you described
+
+1. `jarvis chat` (or `listen`) is running in the background on your server/machine.
+2. The monitor notices disk usage crossed the configured threshold.
+3. Jarvis diagnoses it, drafts a minimal fix command, and texts (or calls, if urgent) you:
+   *"Disk is at 94% on your server. Looks like log rotation isn't running — I'd like to
+   run `journalctl --vacuum-size=500M` to clear old logs. Say the word and I'll do it."*
+4. You go to your computer, say **"Ok Jarvis"**, then **"go ahead with the disk fix"**.
+5. Jarvis looks up the open incident, runs the approved command, and reports back.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Tests cover storage, tools, and the agent's tool-use loop (via a fake Anthropic client —
+no API key or network access needed). Voice components aren't unit tested since they need
+real audio hardware; test them by running `jarvis listen` locally.
+
+## Notes / limitations
+
+- Voice mode needs a microphone and speakers — it won't do anything in a headless/cloud
+  environment. Run it on the machine you're actually sitting at.
+- The shell-command tool runs with whatever permissions the Jarvis process has. Run it as a
+  low-privilege user, and review what it proposes before approving — the confirm-before-run
+  design is a safety net, not a substitute for reading what it's about to do.
+- `MONITOR_SERVICES` checks use `systemctl is-active`, so it currently targets Linux hosts
+  running systemd.

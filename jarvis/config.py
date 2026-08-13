@@ -1,0 +1,54 @@
+"""Central configuration, loaded from environment variables / .env."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    value = os.environ.get(name, default)
+    return value if value != "" else default
+
+
+@dataclass
+class Config:
+    anthropic_api_key: str | None = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
+    claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-sonnet-4-5") or "claude-sonnet-4-5")
+
+    twilio_account_sid: str | None = field(default_factory=lambda: _env("TWILIO_ACCOUNT_SID"))
+    twilio_auth_token: str | None = field(default_factory=lambda: _env("TWILIO_AUTH_TOKEN"))
+    twilio_from_number: str | None = field(default_factory=lambda: _env("TWILIO_FROM_NUMBER"))
+    user_phone_number: str | None = field(default_factory=lambda: _env("USER_PHONE_NUMBER"))
+
+    brave_search_api_key: str | None = field(default_factory=lambda: _env("BRAVE_SEARCH_API_KEY"))
+
+    wake_word: str = field(default_factory=lambda: (_env("WAKE_WORD", "jarvis") or "jarvis").lower())
+    vosk_model_path: str | None = field(default_factory=lambda: _env("VOSK_MODEL_PATH"))
+
+    db_path: str = field(default_factory=lambda: _env("JARVIS_DB_PATH", "jarvis.db") or "jarvis.db")
+
+    monitor_interval_seconds: int = field(
+        default_factory=lambda: int(_env("MONITOR_INTERVAL_SECONDS", "60") or "60")
+    )
+    monitor_disk_threshold_pct: int = field(
+        default_factory=lambda: int(_env("MONITOR_DISK_THRESHOLD_PCT", "90") or "90")
+    )
+    monitor_services: list[str] = field(
+        default_factory=lambda: [
+            s.strip() for s in (_env("MONITOR_SERVICES", "") or "").split(",") if s.strip()
+        ]
+    )
+
+    def require_anthropic(self) -> str:
+        if not self.anthropic_api_key:
+            raise RuntimeError(
+                "ANTHROPIC_API_KEY is not set. Add it to your .env file (see .env.example)."
+            )
+        return self.anthropic_api_key
+
+
+CONFIG = Config()
