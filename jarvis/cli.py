@@ -74,6 +74,14 @@ def cmd_forget(args: argparse.Namespace) -> None:  # noqa: ARG001
     print(f"Cleared {removed} stored message(s). Jarvis has no memory of prior conversations.")
 
 
+def cmd_web(args: argparse.Namespace) -> None:  # noqa: ARG001
+    """Serve the dashboard in the foreground."""
+    from jarvis.web.server import run_web_server
+
+    storage = Storage(CONFIG.db_path)
+    run_web_server(CONFIG, storage)
+
+
 def cmd_telegram_id(args: argparse.Namespace) -> None:  # noqa: ARG001
     """Print the chat id of whoever has messaged the bot, for TELEGRAM_CHAT_ID."""
     if not CONFIG.telegram_bot_token:
@@ -139,7 +147,20 @@ def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
                 )
 
     if not started_any:
-        log.info("No inbound reply channel configured; running monitor only.")
+        log.info("No inbound reply channel configured; alerts are outbound only.")
+
+    if CONFIG.web_enabled:
+        from jarvis.web.server import check_bind_safety, run_web_server
+
+        try:
+            check_bind_safety(CONFIG)
+        except RuntimeError as exc:
+            # Refuse the dashboard, but let the monitor keep running.
+            log.error("Dashboard not started: %s", exc)
+        else:
+            threading.Thread(
+                target=run_web_server, args=(CONFIG, storage), daemon=True
+            ).start()
 
     stop = threading.Event()
 
@@ -200,6 +221,9 @@ def main() -> None:
         "telegram-id", help="Find your Telegram chat id for TELEGRAM_CHAT_ID."
     )
     telegram_parser.set_defaults(func=cmd_telegram_id)
+
+    web_parser = subparsers.add_parser("web", help="Serve the dashboard (also runs under `daemon`).")
+    web_parser.set_defaults(func=cmd_web)
 
     args = parser.parse_args()
     args.func(args)

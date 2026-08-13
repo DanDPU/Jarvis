@@ -187,6 +187,17 @@ journalctl -u jarvis -f
 **Verify:** `systemctl status jarvis` shows active, and the log shows
 "Health monitor started".
 
+The dashboard comes up with it, on port 8080. From the server itself just open
+<http://localhost:8080>. From your laptop, tunnel rather than exposing the port:
+
+```bash
+ssh -L 8080:localhost:8080 you@your-server
+```
+
+> It binds to localhost on purpose — its Approve button runs shell commands. If you
+> genuinely need it on the network, set `WEB_TOKEN` (the server won't start bound
+> elsewhere without one) and put HTTPS in front of it.
+
 > The unit runs as an unprivileged `jarvis` user with a read-only view of the
 > system. If a fix Jarvis proposes fails with a permissions error, widen
 > `ReadWritePaths` in the unit — don't switch it to root.

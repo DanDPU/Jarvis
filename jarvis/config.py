@@ -39,6 +39,16 @@ class Config:
 
     brave_search_api_key: str | None = field(default_factory=lambda: _env("BRAVE_SEARCH_API_KEY"))
 
+    # Web dashboard. Bound to localhost by default: its Approve button executes
+    # shell commands, so binding it anywhere else requires a token (enforced at
+    # startup, not merely recommended).
+    web_enabled: bool = field(
+        default_factory=lambda: (_env("WEB_ENABLED", "true") or "true").lower() in ("1", "true", "yes")
+    )
+    web_host: str = field(default_factory=lambda: _env("WEB_HOST", "127.0.0.1") or "127.0.0.1")
+    web_port: int = field(default_factory=lambda: int(_env("WEB_PORT", "8080") or "8080"))
+    web_token: str | None = field(default_factory=lambda: _env("WEB_TOKEN"))
+
     # Inbound SMS webhook (reply-to-approve). The public URL is the exact URL
     # configured in the Twilio console (ending in /sms); it's what request
     # signatures are validated against. Without it the webhook rejects all

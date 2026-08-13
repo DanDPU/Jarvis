@@ -159,6 +159,25 @@ with the disk fix").
    python -m jarvis.cli daemon
    ```
 
+## The dashboard
+
+`jarvis daemon` also serves a web UI at <http://localhost:8080> (or run it alone with
+`python -m jarvis.cli web`): live disk/memory/service vitals, open incidents with the
+proposed fix shown as the exact command that will run, one-click **Run this fix** /
+**Dismiss**, your reminders, and a chat panel that shares the same conversation memory as
+the CLI and voice.
+
+It refreshes every five seconds and reports the output of any fix it runs.
+
+**Security:** approving from the dashboard executes a shell command, so it binds to
+`127.0.0.1` by default and **refuses to start** on any other interface unless `WEB_TOKEN`
+is set — an exposed approve button is not something to leave to a configuration mistake.
+To reach it from your laptop, an SSH tunnel is safer than opening a port:
+
+```bash
+ssh -L 8080:localhost:8080 you@your-server
+```
+
 ## Approving fixes from your phone
 
 When the monitor finds a problem, the message it sends includes an incident number and a
