@@ -17,10 +17,13 @@ from jarvis.storage import ConversationStore, Storage
 from jarvis.tools.incidents import IncidentsTool
 from jarvis.tools.incidents import TOOL_SCHEMAS as INCIDENT_SCHEMAS
 from jarvis.channels import build_channel
+from jarvis.context import PersonalContext, SkillLibrary, build_system_prompt
 from jarvis.tools.notify import TOOL_SCHEMAS as NOTIFY_SCHEMAS
 from jarvis.tools.notify import NotifyTool
 from jarvis.tools.reminders import RemindersTool
 from jarvis.tools.reminders import TOOL_SCHEMAS as REMINDER_SCHEMAS
+from jarvis.tools.skills import TOOL_SCHEMAS as SKILL_SCHEMAS
+from jarvis.tools.skills import SkillsTool
 from jarvis.tools.system import SystemTool
 from jarvis.tools.system import TOOL_SCHEMAS as SYSTEM_SCHEMAS
 from jarvis.tools.web_search import TOOL_SCHEMAS as SEARCH_SCHEMAS
@@ -28,7 +31,7 @@ from jarvis.tools.web_search import WebSearchTool
 
 logger = logging.getLogger("jarvis.agent")
 
-SYSTEM_PROMPT = """\
+BASE_SYSTEM_PROMPT = """\
 You are Jarvis, a personal, autonomous assistant in the spirit of Tony Stark's AI.
 You are helpful, concise, and a little dry-witted, but never sacrifice clarity for personality.
 
@@ -76,6 +79,9 @@ class JarvisAgent:
         self.incidents_tool = IncidentsTool(storage)
         self.channel = build_channel(config)
         self.notify_tool = NotifyTool(self.channel)
+        self.context = PersonalContext(config.context_file)
+        self.skills = SkillLibrary(config.skills_dir)
+        self.skills_tool = SkillsTool(self.skills)
 
         self.tool_schemas = [
             *REMINDER_SCHEMAS,
@@ -83,6 +89,7 @@ class JarvisAgent:
             *SEARCH_SCHEMAS,
             *NOTIFY_SCHEMAS,
             *INCIDENT_SCHEMAS,
+            *SKILL_SCHEMAS,
         ]
         self._dispatch_table: dict[str, Callable[[str, dict], str]] = {}
         for schema in REMINDER_SCHEMAS:
@@ -95,6 +102,8 @@ class JarvisAgent:
             self._dispatch_table[schema["name"]] = self.notify_tool.dispatch
         for schema in INCIDENT_SCHEMAS:
             self._dispatch_table[schema["name"]] = self.incidents_tool.dispatch
+        for schema in SKILL_SCHEMAS:
+            self._dispatch_table[schema["name"]] = self.skills_tool.dispatch
 
         if self.conversation:
             self._restore_history()
@@ -154,7 +163,10 @@ class JarvisAgent:
     def _run_loop(self) -> str:
         for _ in range(max(1, self.config.max_tool_iterations)):
             self._trim_history()
-            response = self.backend.chat(SYSTEM_PROMPT, self.messages, self.tool_schemas)
+            # Rebuilt each turn so edits to the context file or skills directory
+            # apply without restarting a long-running daemon.
+            system_prompt = build_system_prompt(BASE_SYSTEM_PROMPT, self.context, self.skills)
+            response = self.backend.chat(system_prompt, self.messages, self.tool_schemas)
             self._append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
 
             if not response.tool_calls:

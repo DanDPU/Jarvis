@@ -49,6 +49,30 @@ of being silently swallowed by a stale open incident.
 still knows what you told it last week. History is capped in context and pruned on disk.
 `python -m jarvis.cli forget` erases it.
 
+**Making it yours:** `context.md` (copy `context.example.md`) describes who you are, what
+your machines run, and how you want things done — it goes into every prompt, and edits take
+effect on the next message without a restart. That context is what turns generic advice
+into advice about *your* server.
+
+**Skills** are markdown playbooks in `skills/` for repeatable jobs. Only their names and
+descriptions go into the prompt; Jarvis pulls the full text in with `load_skill` when a
+request matches, so the prompt stays small no matter how many you write. Two ship as
+examples — `morning-briefing` and `disk-cleanup`. Add one by dropping in a file:
+
+```markdown
+---
+name: deploy-site
+description: Ship the website
+---
+1. Run the tests.
+2. ...
+```
+
+**Voice:** `TTS_ENGINE=pyttsx3` is offline, free, and robotic. `TTS_ENGINE=elevenlabs`
+(with an API key and a voice id) is the cinematic one — pick a British voice and it sounds
+like the films. If the API fails or a quota runs out it falls back to the offline engine
+rather than going mute.
+
 **Log watching:** set `MONITOR_LOG_FILES` and Jarvis tails them for error patterns, reading
 only what's new since the last check (positions survive restarts, and rotation is detected).
 It starts watching from the end of each file, so it won't alert you about last month's

@@ -54,7 +54,18 @@ class Config:
     wake_word: str = field(default_factory=lambda: (_env("WAKE_WORD", "jarvis") or "jarvis").lower())
     vosk_model_path: str | None = field(default_factory=lambda: _env("VOSK_MODEL_PATH"))
 
+    # "pyttsx3" (offline, free, robotic) or "elevenlabs" (paid, cinematic).
+    tts_engine: str = field(default_factory=lambda: (_env("TTS_ENGINE", "pyttsx3") or "pyttsx3").lower())
+    elevenlabs_api_key: str | None = field(default_factory=lambda: _env("ELEVENLABS_API_KEY"))
+    elevenlabs_voice_id: str = field(default_factory=lambda: _env("ELEVENLABS_VOICE_ID", "") or "")
+
     db_path: str = field(default_factory=lambda: _env("JARVIS_DB_PATH", "jarvis.db") or "jarvis.db")
+
+    # Who you are, what you do, how you want things done -- injected into every
+    # prompt. Edits take effect on the next message, no restart needed.
+    context_file: str = field(default_factory=lambda: _env("JARVIS_CONTEXT_FILE", "context.md") or "context.md")
+    # Directory of markdown playbooks for specific repeatable jobs.
+    skills_dir: str = field(default_factory=lambda: _env("JARVIS_SKILLS_DIR", "skills") or "skills")
 
     # Jarvis is meant to run for days at a time, so conversation history is capped
     # to keep context size (and API cost) bounded.

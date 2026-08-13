@@ -51,6 +51,22 @@ part most likely to be shaky on a local model.
 
 ---
 
+## Stage 1b — Tell it who you are (2 minutes, big payoff)
+
+```bash
+cp context.example.md context.md
+```
+
+Edit it: your name, timezone, what your server runs, what's fragile, what it should
+never touch without asking. This goes into every prompt, so its diagnoses stop being
+generic advice and start being about *your* machine.
+
+**Verify:** run `python -m jarvis.cli chat` and ask "what do you know about my setup?"
+
+> Edits apply on the next message — no restart, even on the running daemon.
+
+---
+
 ## Stage 2 — Get it watching
 
 Tell it what to care about in `.env`:
@@ -176,6 +192,18 @@ Download a model from https://alphacephei.com/vosk/models
 VOSK_MODEL_PATH=/path/to/vosk-model-small-en-us-0.15
 WAKE_WORD=jarvis
 ```
+
+**For the movie voice** (optional, paid — ElevenLabs has a free tier): grab an API key
+and pick a British voice from https://elevenlabs.io/app/voice-library, then:
+
+```
+TTS_ENGINE=elevenlabs
+ELEVENLABS_API_KEY=...
+ELEVENLABS_VOICE_ID=...
+```
+
+If the API is down or you run out of quota it falls back to the offline voice rather
+than going silent.
 
 **Verify:**
 ```bash
