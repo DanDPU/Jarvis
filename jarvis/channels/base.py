@@ -16,6 +16,9 @@ logger = logging.getLogger("jarvis.channels")
 @runtime_checkable
 class NotificationChannel(Protocol):
     name: str
+    # True only for channels that ring an actual phone. Used to route urgent
+    # alerts to something that can wake someone up.
+    supports_voice: bool
 
     def send(self, text: str) -> str:
         """Deliver a message to the user."""
@@ -40,6 +43,7 @@ class LoggingChannel:
     """
 
     name = "log"
+    supports_voice = False
 
     def send(self, text: str) -> str:
         logger.info("[no channel configured] would send: %s", text)

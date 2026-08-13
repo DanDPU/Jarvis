@@ -8,7 +8,8 @@ import sys
 import threading
 
 from jarvis.agent import JarvisAgent
-from jarvis.channels import build_channel
+from jarvis.approvals import ApprovalHandler
+from jarvis.channels import build_channel, iter_channels
 from jarvis.channels.telegram_channel import TelegramChannel, extract_message
 from jarvis.channels.twilio_channel import TwilioChannel
 from jarvis.config import CONFIG
@@ -107,28 +108,38 @@ def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
     monitor = HealthMonitor(CONFIG, storage)
     monitor.start()
 
-    # Reply-to-approve, via whichever channel is configured.
+    # Reply-to-approve. With a combined channel we listen on every member, so a
+    # reply works from whichever one actually reached you.
     log = logging.getLogger("jarvis")
     channel = build_channel(CONFIG)
-    listener = None
+    listeners = []
+    started_any = False
 
-    if isinstance(channel, TelegramChannel) and channel.configured:
-        # Long polling: no public endpoint, no reverse proxy, no open port.
-        listener = TelegramListener(storage, channel)
-        listener.start()
-    elif isinstance(channel, TwilioChannel) and channel.configured:
-        if CONFIG.sms_webhook_public_url or CONFIG.sms_allow_unsigned:
-            from jarvis.sms_server import run_sms_server
+    for member in iter_channels(channel):
+        if isinstance(member, TelegramChannel) and member.configured:
+            # Long polling: no public endpoint, no reverse proxy, no open port.
+            # Replies are handled against the full channel so approvals can be
+            # reported back the same way alerts go out.
+            listener = TelegramListener(storage, member, ApprovalHandler(storage, channel))
+            listener.start()
+            listeners.append(listener)
+            started_any = True
+        elif isinstance(member, TwilioChannel) and member.configured:
+            if CONFIG.sms_webhook_public_url or CONFIG.sms_allow_unsigned:
+                from jarvis.sms_server import run_sms_server
 
-            threading.Thread(
-                target=run_sms_server, args=(CONFIG, storage, channel), daemon=True
-            ).start()
-        else:
-            log.info(
-                "SMS webhook not started (set SMS_WEBHOOK_PUBLIC_URL to enable reply-to-approve)."
-            )
-    else:
-        log.info("No notification channel configured; running monitor only.")
+                threading.Thread(
+                    target=run_sms_server, args=(CONFIG, storage, channel), daemon=True
+                ).start()
+                started_any = True
+            else:
+                log.info(
+                    "SMS webhook not started (set SMS_WEBHOOK_PUBLIC_URL to enable "
+                    "reply-to-approve over SMS). Outbound texts and calls still work."
+                )
+
+    if not started_any:
+        log.info("No inbound reply channel configured; running monitor only.")
 
     stop = threading.Event()
 
@@ -143,7 +154,7 @@ def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
         stop.wait()
     finally:
         monitor.stop()
-        if listener:
+        for listener in listeners:
             listener.stop()
 
 

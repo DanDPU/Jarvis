@@ -127,6 +127,10 @@ stage 2) and reply `YES 1` to watch it run the fix and report back.
 
 ### Option B — Twilio (real SMS and phone calls)
 
+Do this **after** Option A is working, not instead of it. Telegram gets the whole loop
+running for free in five minutes; Twilio's only real advantage is ringing your phone at
+3am, and you can add it later without changing anything else.
+
 Sign up at twilio.com and buy a phone number (a few dollars a month):
 
 ```
@@ -153,6 +157,19 @@ Twilio console: Phone Numbers → your number → Messaging → "A message comes
 
 **Verify:** run `python -m jarvis.cli daemon` and text the number `STATUS`.
 A 403 in the logs means the URL in `.env` doesn't exactly match what Twilio calls.
+
+### Option C — both (recommended once you have both)
+
+```
+NOTIFY_CHANNEL=telegram+twilio
+```
+
+Routine alerts arrive free over Telegram; only urgent ones (a service down, an endpoint
+failing) ring your phone. You can reply from either. This is the setup that actually
+wakes you up without paying per message for everything else.
+
+> Skipping `SMS_WEBHOOK_PUBLIC_URL` is fine here — outbound calls still work, you just
+> reply over Telegram instead of by text.
 
 ---
 

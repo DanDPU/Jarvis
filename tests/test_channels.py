@@ -2,7 +2,12 @@ import pytest
 import requests
 
 from jarvis.approvals import ApprovalHandler
-from jarvis.channels import LoggingChannel, build_channel
+from jarvis.channels import (
+    CompositeChannel,
+    LoggingChannel,
+    build_channel,
+    iter_channels,
+)
 from jarvis.channels.telegram_channel import TelegramChannel, extract_message
 from jarvis.channels.twilio_channel import TwilioChannel
 from jarvis.config import Config
@@ -16,7 +21,9 @@ TOKEN = "bot-token"
 # -- selection ------------------------------------------------------------
 
 
-def test_auto_prefers_telegram_when_both_configured():
+def test_auto_combines_both_when_both_are_configured():
+    """Messages should go out free over Telegram, but urgent alerts should still
+    be able to ring a phone."""
     config = Config(
         telegram_bot_token=TOKEN,
         telegram_chat_id=CHAT_ID,
@@ -25,6 +32,14 @@ def test_auto_prefers_telegram_when_both_configured():
         twilio_from_number="+15550000000",
         user_phone_number="+15551230000",
     )
+    channel = build_channel(config)
+    assert isinstance(channel, CompositeChannel)
+    assert isinstance(channel.primary, TelegramChannel)
+    assert channel.supports_voice
+
+
+def test_auto_uses_telegram_alone_when_twilio_is_absent():
+    config = Config(telegram_bot_token=TOKEN, telegram_chat_id=CHAT_ID)
     assert isinstance(build_channel(config), TelegramChannel)
 
 
@@ -58,6 +73,121 @@ def test_logging_channel_authorizes_nobody():
     channel = LoggingChannel()
     assert channel.is_authorized("anyone") is False
     assert "logged" in channel.send("hi")
+
+
+# -- combined channels ----------------------------------------------------
+
+
+class StubMember:
+    def __init__(self, name, supports_voice=False, authorized=(), fail_call=False):
+        self.name = name
+        self.supports_voice = supports_voice
+        self._authorized = set(authorized)
+        self.fail_call = fail_call
+        self.sent: list[str] = []
+        self.called: list[str] = []
+
+    def send(self, text):
+        self.sent.append(text)
+        return "sent"
+
+    def call(self, text):
+        if self.fail_call:
+            raise RuntimeError("carrier down")
+        self.called.append(text)
+        return "called"
+
+    def is_authorized(self, sender):
+        return sender in self._authorized
+
+
+def test_combined_parses_plus_syntax():
+    config = Config(
+        notify_channel="telegram+twilio",
+        telegram_bot_token=TOKEN,
+        telegram_chat_id=CHAT_ID,
+        twilio_account_sid="sid",
+        twilio_auth_token="tok",
+        twilio_from_number="+15550000000",
+        user_phone_number="+15551230000",
+    )
+    channel = build_channel(config)
+    assert [c.name for c in channel.members()] == ["telegram", "twilio"]
+
+
+def test_combined_order_decides_which_carries_messages():
+    config = Config(
+        notify_channel="twilio+telegram",
+        telegram_bot_token=TOKEN,
+        telegram_chat_id=CHAT_ID,
+        twilio_account_sid="sid",
+        twilio_auth_token="tok",
+        twilio_from_number="+15550000000",
+        user_phone_number="+15551230000",
+    )
+    assert build_channel(config).primary.name == "twilio"
+
+
+def test_combined_rejects_an_unknown_member():
+    with pytest.raises(RuntimeError, match="Invalid NOTIFY_CHANNEL"):
+        build_channel(Config(notify_channel="telegram+smoke-signals"))
+
+
+def test_messages_go_to_the_primary_only():
+    telegram, twilio = StubMember("telegram"), StubMember("twilio", supports_voice=True)
+    CompositeChannel([telegram, twilio]).send("disk is filling up")
+
+    assert telegram.sent == ["disk is filling up"]
+    assert twilio.sent == []  # no duplicate, no SMS cost
+
+
+def test_urgent_calls_route_to_the_voice_capable_member():
+    telegram, twilio = StubMember("telegram"), StubMember("twilio", supports_voice=True)
+    CompositeChannel([telegram, twilio]).call("nginx is down")
+
+    assert twilio.called == ["nginx is down"]
+    assert telegram.called == []
+
+
+def test_call_falls_back_to_primary_when_the_phone_call_fails():
+    """A failed call must not lose the alert."""
+    telegram = StubMember("telegram")
+    twilio = StubMember("twilio", supports_voice=True, fail_call=True)
+    CompositeChannel([telegram, twilio]).call("nginx is down")
+
+    assert telegram.called == ["nginx is down"]
+
+
+def test_call_uses_primary_escalation_when_nothing_can_dial():
+    telegram = StubMember("telegram")
+    CompositeChannel([telegram]).call("nginx is down")
+    assert telegram.called == ["nginx is down"]
+
+
+def test_replies_are_accepted_from_any_member():
+    telegram = StubMember("telegram", authorized={CHAT_ID})
+    twilio = StubMember("twilio", supports_voice=True, authorized={"+15551230000"})
+    channel = CompositeChannel([telegram, twilio])
+
+    assert channel.is_authorized(CHAT_ID)
+    assert channel.is_authorized("+15551230000")
+    assert not channel.is_authorized("+15559998888")
+
+
+def test_supports_voice_reflects_members():
+    assert not CompositeChannel([StubMember("telegram")]).supports_voice
+    assert CompositeChannel([StubMember("t"), StubMember("w", supports_voice=True)]).supports_voice
+
+
+def test_composite_needs_at_least_one_member():
+    with pytest.raises(ValueError):
+        CompositeChannel([])
+
+
+def test_iter_channels_flattens_and_passes_through():
+    a, b = StubMember("a"), StubMember("b")
+    assert iter_channels(CompositeChannel([a, b])) == [a, b]
+    assert iter_channels(a) == [a]
 
 
 # -- telegram -------------------------------------------------------------

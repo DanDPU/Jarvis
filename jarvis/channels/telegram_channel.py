@@ -24,6 +24,7 @@ MAX_MESSAGE_CHARS = 4000
 
 class TelegramChannel:
     name = "telegram"
+    supports_voice = False
 
     def __init__(self, bot_token: str | None, chat_id: str | None, timeout: int = 15):
         self.bot_token = bot_token

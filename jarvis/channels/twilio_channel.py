@@ -17,6 +17,7 @@ def escape_twiml(text: str) -> str:
 
 class TwilioChannel:
     name = "twilio"
+    supports_voice = True
 
     def __init__(
         self,

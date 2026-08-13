@@ -29,8 +29,16 @@ jarvis/
 
 **Notification channel:** `NOTIFY_CHANNEL=telegram` (free, two-way, and needs **no public
 endpoint** — it long-polls outward, so no reverse proxy or open ports) or `twilio` (real SMS
-and real phone calls, costs money, needs a public webhook). `auto` picks whichever you've
-configured. Both channels share one approval implementation, so they enforce identical rules.
+and real phone calls, costs money, needs a public webhook).
+
+You can also combine them — `NOTIFY_CHANNEL=telegram+twilio` — which is the setup worth
+having if you want to be woken up: routine alerts arrive free over Telegram, and only an
+outage rings your actual phone. Messages go out over the first channel listed, urgent
+escalations route to whichever member can dial, and replies are accepted from either. If a
+call fails, the alert escalates on the primary instead of being lost. `auto` combines them
+automatically when both are configured.
+
+Every channel shares one approval implementation, so they all enforce identical rules.
 
 **LLM backend:** set `LLM_BACKEND=claude` (default, pay-per-use, most capable) or
 `LLM_BACKEND=ollama` (free, fully local, no API key -- runs against a model served by
