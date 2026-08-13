@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from jarvis.config import Config
@@ -183,3 +185,98 @@ def test_dashboard_page_renders(config, storage):
     body = resp.data.decode()
     assert "<title>JARVIS</title>" in body
     assert "/api/state" in body
+
+
+# -- caching, history, and the event stream -------------------------------
+
+
+def test_health_is_cached_between_calls(config, monkeypatch):
+    from jarvis.web.state import HealthCache
+
+    calls = []
+    monkeypatch.setattr(
+        "jarvis.web.state.get_system_health",
+        lambda services: calls.append(1) or {"disk": {"used_pct": 1.0}},
+    )
+    cache = HealthCache(config, ttl=60)
+    cache.get()
+    cache.get()
+    cache.get()
+    # Health shells out to systemctl; with a stream open it must not run per read.
+    assert len(calls) == 1
+
+
+def test_expired_health_cache_refetches(config, monkeypatch):
+    from jarvis.web.state import HealthCache
+
+    calls = []
+    monkeypatch.setattr(
+        "jarvis.web.state.get_system_health",
+        lambda services: calls.append(1) or {"disk": {"used_pct": 1.0}},
+    )
+    cache = HealthCache(config, ttl=0)
+    cache.get()
+    cache.get()
+    assert len(calls) == 2
+
+
+def test_metric_history_records_and_caps():
+    from jarvis.web.state import MetricHistory
+
+    history = MetricHistory(maxlen=3)
+    for pct in (10.0, 20.0, 30.0, 40.0):
+        history.record({"disk": {"used_pct": pct}, "memory": {"used_pct": pct / 2}})
+
+    series = history.series()
+    assert len(series) == 3  # oldest dropped
+    assert [s["disk"] for s in series] == [20.0, 30.0, 40.0]
+    assert series[-1]["memory"] == 20.0
+
+
+def test_history_tolerates_missing_readings():
+    from jarvis.web.state import MetricHistory
+
+    history = MetricHistory()
+    history.record({"disk": {}, "memory": None})
+    assert history.series()[0]["disk"] is None
+
+
+def test_state_includes_history_activity_and_watch_list(config, storage):
+    config.monitor_services = ["nginx"]
+    config.monitor_http_urls = ["https://example.com"]
+    incident = storage.create_incident("old thing", proposed_fix="echo x")
+    storage.resolve_incident(incident.id, status="auto_resolved")
+
+    data = client_for(config, storage).get("/api/state").get_json()
+
+    assert data["incidents"] == []  # resolved, so not open
+    assert data["activity"][0]["status"] == "auto_resolved"
+    assert data["watching"]["services"] == ["nginx"]
+    assert data["watching"]["urls"] == ["https://example.com"]
+    assert len(data["history"]) >= 1  # seeded at startup
+
+
+def test_event_stream_sends_state(config, storage):
+    client = client_for(config, storage)
+    storage.create_incident("disk full", proposed_fix="echo hi")
+
+    resp = client.get("/api/events", buffered=False)
+    assert resp.status_code == 200
+    assert resp.headers["Content-Type"].startswith("text/event-stream")
+
+    # Pull just the first pushed event, then close the stream.
+    chunks = ""
+    for chunk in resp.response:
+        chunks += chunk.decode()
+        if "\n\n" in chunks:
+            break
+    resp.close()
+
+    assert "event: state" in chunks
+    payload = json.loads(chunks.split("data: ", 1)[1].split("\n\n", 1)[0])
+    assert payload["incidents"][0]["description"] == "disk full"
+
+
+def test_event_stream_requires_the_token(config, storage):
+    config.web_token = TOKEN
+    assert client_for(config, storage).get("/api/events").status_code == 401

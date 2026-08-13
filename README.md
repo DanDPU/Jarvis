@@ -162,12 +162,20 @@ with the disk fix").
 ## The dashboard
 
 `jarvis daemon` also serves a web UI at <http://localhost:8080> (or run it alone with
-`python -m jarvis.cli web`): live disk/memory/service vitals, open incidents with the
-proposed fix shown as the exact command that will run, one-click **Run this fix** /
-**Dismiss**, your reminders, and a chat panel that shares the same conversation memory as
-the CLI and voice.
+`python -m jarvis.cli web`). Four views:
 
-It refreshes every five seconds and reports the output of any fix it runs.
+- **Overview** — disk/memory with rolling trend sparklines, load, service chips, and what
+  Jarvis is currently watching.
+- **Incidents** — each one shows the exact command that would run, with **Run this fix** /
+  **Dismiss**.
+- **Console** — chat sharing the same conversation memory as the CLI and voice.
+- **Activity** — recent incidents and how each one ended.
+
+Updates are **pushed** over Server-Sent Events, so a problem the monitor finds appears
+within a couple of seconds without a reload, announced by a toast — no polling lag, and no
+full-page repaint, so cards animate in and out instead of snapping. If the stream can't be
+established the page falls back to polling automatically. Keyboard: <kbd>1</kbd>–<kbd>4</kbd>
+switch views, <kbd>/</kbd> jumps to the console.
 
 **Security:** approving from the dashboard executes a shell command, so it binds to
 `127.0.0.1` by default and **refuses to start** on any other interface unless `WEB_TOKEN`
