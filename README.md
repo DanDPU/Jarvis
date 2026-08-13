@@ -1,7 +1,7 @@
 # Jarvis
 
-A personal, autonomous assistant powered by the Claude API, in the spirit of
-Tony Stark's AI. Jarvis can:
+A personal, autonomous assistant in the spirit of Tony Stark's AI, powered by
+either the Claude API or a free local model via Ollama. Jarvis can:
 
 - **Chat and take action** — reminders/tasks, web search, running commands on your machine.
 - **Watch your systems** in the background, and when something looks wrong (disk filling
@@ -15,13 +15,20 @@ Tony Stark's AI. Jarvis can:
 
 ```
 jarvis/
-  agent.py       # Claude tool-use loop — the "brain"
+  agent.py       # tool-use loop — the "brain", talks to whichever LLM backend is configured
+  llm/           # swappable LLM backends: Claude API, or a local Ollama model
   monitor.py     # background health checks -> diagnosis -> notify -> wait for approval
   storage.py     # SQLite: reminders + incidents
   cli.py         # `jarvis chat` / `jarvis listen` / `jarvis monitor`
   tools/         # reminders, system health + guarded shell exec, web search, Twilio notify, incidents
   voice/         # wake word, speech-to-text, text-to-speech (all offline)
 ```
+
+**LLM backend:** set `LLM_BACKEND=claude` (default, pay-per-use, most capable) or
+`LLM_BACKEND=ollama` (free, fully local, no API key -- runs against a model served by
+[Ollama](https://ollama.com) on your machine). Everything else — tools, the monitor, voice —
+works the same either way. Not every Ollama model supports tool calling; models like
+`llama3.1` and `qwen2.5` do.
 
 **Safety model:** the agent's shell tool always previews a command
 (`confirmed=false`, dry run) before it can run it for real. During autonomous
@@ -37,8 +44,17 @@ with the disk fix").
    ```bash
    python3 -m venv .venv && source .venv/bin/activate
    pip install -r requirements.txt
+   # Only if you want the free local backend instead of the Claude API:
+   pip install -r requirements-local.txt
    # Only if you want voice mode (wake word / speech):
    pip install -r requirements-voice.txt
+   ```
+
+   For the local backend, also [install Ollama](https://ollama.com/download) and pull a
+   tool-calling capable model:
+
+   ```bash
+   ollama pull llama3.1
    ```
 
 2. **Configure**
@@ -48,7 +64,12 @@ with the disk fix").
    ```
 
    Fill in `.env`:
-   - `ANTHROPIC_API_KEY` — **required**. Get one at https://console.anthropic.com/.
+   - `LLM_BACKEND` — `claude` (default) or `ollama`.
+   - `ANTHROPIC_API_KEY` — required if `LLM_BACKEND=claude`. Get one at
+     https://console.anthropic.com/. This is a paid, pay-as-you-go API (separate from a
+     claude.ai subscription); typical light assistant use runs a few dollars a month.
+   - `OLLAMA_HOST` / `OLLAMA_MODEL` — used if `LLM_BACKEND=ollama`. Defaults assume
+     `ollama serve` running locally with `llama3.1` pulled.
    - `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` / `USER_PHONE_NUMBER` —
      optional, but needed for Jarvis to actually call/text you. Without these, notifications
      are just logged locally. Get a Twilio account + phone number at https://www.twilio.com/.
@@ -90,9 +111,9 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-Tests cover storage, tools, and the agent's tool-use loop (via a fake Anthropic client —
-no API key or network access needed). Voice components aren't unit tested since they need
-real audio hardware; test them by running `jarvis listen` locally.
+Tests cover storage, tools, and the agent's tool-use loop (via a fake LLM backend — no API
+key, Ollama install, or network access needed). Voice components aren't unit tested since
+they need real audio hardware; test them by running `jarvis listen` locally.
 
 ## Notes / limitations
 

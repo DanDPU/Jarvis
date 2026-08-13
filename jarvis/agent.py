@@ -1,11 +1,17 @@
-"""The Jarvis agent: a Claude-powered tool-use loop with a persistent persona."""
+"""The Jarvis agent: an LLM-backed tool-use loop with a persistent persona.
+
+The LLM backend (Claude API, or a local Ollama model) is swappable -- see
+jarvis/llm/. This module only deals with the provider-neutral Msg/ToolCall
+types, tool dispatch, and conversation state.
+"""
 from __future__ import annotations
 
 from typing import Any, Callable
 
-import anthropic
-
 from jarvis.config import Config
+from jarvis.llm.base import LLMBackend, Msg
+from jarvis.llm.claude_backend import ClaudeBackend
+from jarvis.llm.ollama_backend import OllamaBackend
 from jarvis.storage import Storage
 from jarvis.tools.incidents import IncidentsTool
 from jarvis.tools.incidents import TOOL_SCHEMAS as INCIDENT_SCHEMAS
@@ -35,12 +41,17 @@ you are waiting for their go-ahead before taking any action.
 """
 
 
+def build_backend(config: Config) -> LLMBackend:
+    if config.llm_backend == "ollama":
+        return OllamaBackend(config.ollama_host, config.ollama_model)
+    return ClaudeBackend(config.require_anthropic(), config.claude_model)
+
+
 class JarvisAgent:
     def __init__(self, config: Config, storage: Storage, on_tool_call: Callable[[str, dict], None] | None = None):
         self.config = config
-        self.client = anthropic.Anthropic(api_key=config.require_anthropic())
-        self.model = config.claude_model
-        self.messages: list[dict[str, Any]] = []
+        self.backend = build_backend(config)
+        self.messages: list[Msg] = []
         self.on_tool_call = on_tool_call
 
         self.reminders_tool = RemindersTool(storage)
@@ -75,34 +86,24 @@ class JarvisAgent:
 
     def send(self, user_text: str) -> str:
         """Send a user message and run the tool-use loop to completion, returning Jarvis's reply."""
-        self.messages.append({"role": "user", "content": user_text})
+        self.messages.append(Msg(role="user", content=user_text))
         return self._run_loop()
 
     def _run_loop(self) -> str:
         while True:
-            response = self.client.messages.create(
-                model=self.model,
-                max_tokens=1024,
-                system=SYSTEM_PROMPT,
-                tools=self.tool_schemas,
-                messages=self.messages,
-            )
-            self.messages.append({"role": "assistant", "content": response.content})
+            response = self.backend.chat(SYSTEM_PROMPT, self.messages, self.tool_schemas)
+            self.messages.append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
 
-            if response.stop_reason != "tool_use":
-                return "".join(block.text for block in response.content if block.type == "text")
+            if not response.tool_calls:
+                return response.text
 
-            tool_results = []
-            for block in response.content:
-                if block.type != "tool_use":
-                    continue
+            for tc in response.tool_calls:
                 if self.on_tool_call:
-                    self.on_tool_call(block.name, block.input)
-                result = self._dispatch(block.name, block.input)
-                tool_results.append(
-                    {"type": "tool_result", "tool_use_id": block.id, "content": result}
+                    self.on_tool_call(tc.name, tc.input)
+                result = self._dispatch(tc.name, tc.input)
+                self.messages.append(
+                    Msg(role="tool", content=result, tool_call_id=tc.id, tool_name=tc.name)
                 )
-            self.messages.append({"role": "user", "content": tool_results})
 
     def _dispatch(self, name: str, tool_input: dict[str, Any]) -> str:
         handler = self._dispatch_table.get(name)

@@ -16,8 +16,14 @@ def _env(name: str, default: str | None = None) -> str | None:
 
 @dataclass
 class Config:
+    # "claude" (default, pay-per-use API) or "ollama" (free, local, offline)
+    llm_backend: str = field(default_factory=lambda: (_env("LLM_BACKEND", "claude") or "claude").lower())
+
     anthropic_api_key: str | None = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
     claude_model: str = field(default_factory=lambda: _env("CLAUDE_MODEL", "claude-sonnet-4-5") or "claude-sonnet-4-5")
+
+    ollama_host: str = field(default_factory=lambda: _env("OLLAMA_HOST", "http://localhost:11434") or "http://localhost:11434")
+    ollama_model: str = field(default_factory=lambda: _env("OLLAMA_MODEL", "llama3.1") or "llama3.1")
 
     twilio_account_sid: str | None = field(default_factory=lambda: _env("TWILIO_ACCOUNT_SID"))
     twilio_auth_token: str | None = field(default_factory=lambda: _env("TWILIO_AUTH_TOKEN"))
@@ -42,6 +48,12 @@ class Config:
             s.strip() for s in (_env("MONITOR_SERVICES", "") or "").split(",") if s.strip()
         ]
     )
+
+    def __post_init__(self) -> None:
+        if self.llm_backend not in ("claude", "ollama"):
+            raise RuntimeError(
+                f"Invalid LLM_BACKEND '{self.llm_backend}'; expected 'claude' or 'ollama'."
+            )
 
     def require_anthropic(self) -> str:
         if not self.anthropic_api_key:

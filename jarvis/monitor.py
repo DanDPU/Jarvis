@@ -94,13 +94,9 @@ class HealthMonitor:
 
     def _last_proposed_command(self) -> str | None:
         for message in reversed(self.agent.messages):
-            if message["role"] != "assistant":
+            if message.role != "assistant":
                 continue
-            for block in message["content"]:
-                block_type = getattr(block, "type", None) or (block.get("type") if isinstance(block, dict) else None)
-                if block_type == "tool_use":
-                    name = getattr(block, "name", None) or block.get("name")
-                    if name == "run_shell_command":
-                        tool_input = getattr(block, "input", None) or block.get("input")
-                        return tool_input.get("command")
+            for tc in message.tool_calls:
+                if tc.name == "run_shell_command":
+                    return tc.input.get("command")
         return None

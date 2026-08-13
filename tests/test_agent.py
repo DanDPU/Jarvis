@@ -1,41 +1,21 @@
-from dataclasses import dataclass, field
-from typing import Any
-
 import pytest
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Config
+from jarvis.llm.base import LLMResponse, ToolCall
 from jarvis.storage import Storage
 
 
-@dataclass
-class FakeBlock:
-    type: str
-    text: str = ""
-    name: str = ""
-    input: dict = field(default_factory=dict)
-    id: str = "tool_1"
+class FakeBackend:
+    """Stand-in LLM backend: returns a scripted sequence of responses."""
 
-
-@dataclass
-class FakeResponse:
-    content: list
-    stop_reason: str
-
-
-class FakeMessages:
-    def __init__(self, responses: list[FakeResponse]):
+    def __init__(self, responses: list[LLMResponse]):
         self._responses = list(responses)
-        self.calls: list[dict[str, Any]] = []
+        self.calls: list[dict] = []
 
-    def create(self, **kwargs):
-        self.calls.append(kwargs)
+    def chat(self, system, messages, tools):
+        self.calls.append({"system": system, "messages": list(messages), "tools": tools})
         return self._responses.pop(0)
-
-
-class FakeClient:
-    def __init__(self, responses: list[FakeResponse]):
-        self.messages = FakeMessages(responses)
 
 
 @pytest.fixture
@@ -48,43 +28,46 @@ def storage(tmp_path):
     return Storage(str(tmp_path / "test.db"))
 
 
-def test_send_returns_text_reply(config, storage, monkeypatch):
-    responses = [FakeResponse(content=[FakeBlock(type="text", text="Hi there.")], stop_reason="end_turn")]
-    monkeypatch.setattr("jarvis.agent.anthropic.Anthropic", lambda api_key: FakeClient(responses))
+def make_agent(config, storage, responses, monkeypatch):
+    backend = FakeBackend(responses)
+    monkeypatch.setattr("jarvis.agent.build_backend", lambda cfg: backend)
+    return JarvisAgent(config, storage), backend
 
-    agent = JarvisAgent(config, storage)
+
+def test_send_returns_text_reply(config, storage, monkeypatch):
+    responses = [LLMResponse(text="Hi there.", tool_calls=[])]
+    agent, _ = make_agent(config, storage, responses, monkeypatch)
+
     reply = agent.send("hello")
     assert reply == "Hi there."
 
 
 def test_send_runs_tool_and_continues(config, storage, monkeypatch):
-    tool_call = FakeBlock(type="tool_use", name="list_reminders", input={}, id="t1")
+    tool_call = ToolCall(id="t1", name="list_reminders", input={})
     responses = [
-        FakeResponse(content=[tool_call], stop_reason="tool_use"),
-        FakeResponse(content=[FakeBlock(type="text", text="You have no reminders.")], stop_reason="end_turn"),
+        LLMResponse(text="", tool_calls=[tool_call]),
+        LLMResponse(text="You have no reminders.", tool_calls=[]),
     ]
-    monkeypatch.setattr("jarvis.agent.anthropic.Anthropic", lambda api_key: FakeClient(responses))
+    agent, _ = make_agent(config, storage, responses, monkeypatch)
 
-    agent = JarvisAgent(config, storage)
     reply = agent.send("what are my reminders?")
     assert reply == "You have no reminders."
 
-    tool_result_message = agent.messages[2]
-    assert tool_result_message["role"] == "user"
-    assert tool_result_message["content"][0]["tool_use_id"] == "t1"
-    assert "No open reminders" in tool_result_message["content"][0]["content"]
+    tool_result_msg = agent.messages[2]
+    assert tool_result_msg.role == "tool"
+    assert tool_result_msg.tool_call_id == "t1"
+    assert "No open reminders" in tool_result_msg.content
 
 
 def test_unknown_tool_reports_error_without_raising(config, storage, monkeypatch):
-    tool_call = FakeBlock(type="tool_use", name="does_not_exist", input={}, id="t1")
+    tool_call = ToolCall(id="t1", name="does_not_exist", input={})
     responses = [
-        FakeResponse(content=[tool_call], stop_reason="tool_use"),
-        FakeResponse(content=[FakeBlock(type="text", text="ok")], stop_reason="end_turn"),
+        LLMResponse(text="", tool_calls=[tool_call]),
+        LLMResponse(text="ok", tool_calls=[]),
     ]
-    monkeypatch.setattr("jarvis.agent.anthropic.Anthropic", lambda api_key: FakeClient(responses))
+    agent, _ = make_agent(config, storage, responses, monkeypatch)
 
-    agent = JarvisAgent(config, storage)
     reply = agent.send("do the unknown thing")
     assert reply == "ok"
-    tool_result_message = agent.messages[2]
-    assert "Unknown tool" in tool_result_message["content"][0]["content"]
+    tool_result_msg = agent.messages[2]
+    assert "Unknown tool" in tool_result_msg.content
