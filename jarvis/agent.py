@@ -6,6 +6,7 @@ types, tool dispatch, and conversation state.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Callable
 
 from jarvis.config import Config
@@ -23,6 +24,8 @@ from jarvis.tools.system import SystemTool
 from jarvis.tools.system import TOOL_SCHEMAS as SYSTEM_SCHEMAS
 from jarvis.tools.web_search import TOOL_SCHEMAS as SEARCH_SCHEMAS
 from jarvis.tools.web_search import WebSearchTool
+
+logger = logging.getLogger("jarvis.agent")
 
 SYSTEM_PROMPT = """\
 You are Jarvis, a personal, autonomous assistant in the spirit of Tony Stark's AI.
@@ -110,7 +113,7 @@ class JarvisAgent:
             self.messages.pop(0)
 
     def _run_loop(self) -> str:
-        while True:
+        for _ in range(max(1, self.config.max_tool_iterations)):
             self._trim_history()
             response = self.backend.chat(SYSTEM_PROMPT, self.messages, self.tool_schemas)
             self.messages.append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
@@ -125,6 +128,14 @@ class JarvisAgent:
                 self.messages.append(
                     Msg(role="tool", content=result, tool_call_id=tc.id, tool_name=tc.name)
                 )
+
+        logger.warning(
+            "Hit the tool-iteration cap (%s) without a final answer.", self.config.max_tool_iterations
+        )
+        return (
+            "I got stuck working on that -- I kept reaching for tools without landing on an "
+            "answer, so I stopped. Try narrowing the request?"
+        )
 
     def _dispatch(self, name: str, tool_input: dict[str, Any]) -> str:
         handler = self._dispatch_table.get(name)

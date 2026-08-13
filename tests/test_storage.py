@@ -78,3 +78,34 @@ def test_due_reminders_ignores_undated_and_completed(tmp_path):
 
     storage.mark_reminder_notified(due.id)
     assert storage.list_due_reminders(now=100.0) == []
+
+
+def test_migration_adds_problem_key_to_existing_incidents(tmp_path):
+    """An incidents table predating problem_key must still open."""
+    import sqlite3
+
+    db_path = str(tmp_path / "old_incidents.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE incidents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            description TEXT NOT NULL,
+            diagnosis TEXT,
+            proposed_fix TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            created_at REAL NOT NULL,
+            resolved_at REAL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO incidents (description, status, created_at) VALUES ('old incident', 'open', 1.0)"
+    )
+    conn.commit()
+    conn.close()
+
+    storage = Storage(db_path)
+    incidents = storage.list_incidents(status="open")
+    assert [i.description for i in incidents] == ["old incident"]
+    assert incidents[0].problem_key is None

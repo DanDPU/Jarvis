@@ -11,6 +11,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
+
+import requests
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import Config
@@ -18,6 +21,18 @@ from jarvis.storage import Storage
 from jarvis.tools.system import get_system_health
 
 logger = logging.getLogger("jarvis.monitor")
+
+# A disk/memory incident only auto-resolves once usage falls this far below the
+# alert threshold, so a value oscillating around the line doesn't open and
+# close incidents (and re-alert) on every crossing.
+CLEAR_HYSTERESIS_PCT = 5
+
+
+@dataclass
+class Problem:
+    key: str  # stable identity: "disk", "memory", "service:nginx", "http:<url>"
+    description: str  # human-readable, may vary between checks
+    urgent: bool
 
 
 class HealthMonitor:
@@ -65,15 +80,19 @@ class HealthMonitor:
         self._check_due_reminders()
 
         health = get_system_health(self.config.monitor_services)
-        problems = self._find_problems(health)
-        if not problems:
-            return
+        problems, active_keys = self._scan(health)
 
-        open_descriptions = {i.description for i in self.storage.list_incidents(status="open")}
-        for problem, urgent in problems:
-            if problem in open_descriptions:
-                continue  # already being tracked, don't spam the user again
-            self._handle_problem(problem, health, urgent=urgent)
+        self._auto_resolve_cleared(active_keys)
+
+        open_keys = {
+            i.problem_key for i in self.storage.list_incidents(status="open") if i.problem_key
+        }
+        for problem in problems:
+            if problem.key in open_keys:
+                continue  # already tracked; the description may drift but the problem hasn't
+            self._handle_problem(
+                problem.description, health, urgent=problem.urgent, problem_key=problem.key
+            )
 
     def _check_due_reminders(self) -> None:
         for reminder in self.storage.list_due_reminders():
@@ -87,24 +106,89 @@ class HealthMonitor:
             # transient send failure retries on the next pass instead of going silent.
             self.storage.mark_reminder_notified(reminder.id)
 
-    def _find_problems(self, health: dict) -> list[tuple[str, bool]]:
-        """Returns (description, urgent) pairs. A down service is urgent
-        (call + text); a filling disk gets a text."""
-        problems: list[tuple[str, bool]] = []
+    def _scan(self, health: dict) -> tuple[list[Problem], set[str]]:
+        """Evaluate health and return (problems, active_keys).
 
-        disk = health.get("disk") or {}
-        if disk.get("used_pct", 0) >= self.config.monitor_disk_threshold_pct:
+        active_keys is a superset of the problem keys: it also holds keys that
+        are below alert level but still inside the hysteresis band, so their
+        open incidents are neither re-alerted nor auto-resolved yet.
+        """
+        problems: list[Problem] = []
+        active_keys: set[str] = set()
+
+        disk_pct = (health.get("disk") or {}).get("used_pct", 0)
+        if disk_pct >= self.config.monitor_disk_threshold_pct:
             problems.append(
-                (f"Disk usage is at {disk['used_pct']}%, above the configured threshold.", False)
+                Problem("disk", f"Disk usage is at {disk_pct}%, above the configured threshold.", False)
             )
+        if disk_pct >= self.config.monitor_disk_threshold_pct - CLEAR_HYSTERESIS_PCT:
+            active_keys.add("disk")
+
+        mem_pct = (health.get("memory") or {}).get("used_pct")
+        if mem_pct is not None:
+            if mem_pct >= self.config.monitor_memory_threshold_pct:
+                problems.append(
+                    Problem("memory", f"Memory usage is at {mem_pct}%, above the configured threshold.", False)
+                )
+            if mem_pct >= self.config.monitor_memory_threshold_pct - CLEAR_HYSTERESIS_PCT:
+                active_keys.add("memory")
 
         for service, status in (health.get("services") or {}).items():
             if status != "active":
-                problems.append((f"Service '{service}' is not active (status: {status}).", True))
+                problems.append(
+                    Problem(f"service:{service}", f"Service '{service}' is not active (status: {status}).", True)
+                )
+                active_keys.add(f"service:{service}")
 
-        return problems
+        for url in self.config.monitor_http_urls:
+            failure = self._probe_http(url)
+            if failure:
+                problems.append(Problem(f"http:{url}", failure, True))
+                active_keys.add(f"http:{url}")
 
-    def _handle_problem(self, problem: str, health: dict, urgent: bool = False) -> None:
+        return problems, active_keys
+
+    @staticmethod
+    def _probe_http(url: str) -> str | None:
+        """Returns a failure description, or None if the endpoint is healthy."""
+        try:
+            response = requests.get(url, timeout=10)
+        except requests.RequestException as exc:
+            return f"HTTP check for {url} failed: {exc.__class__.__name__}."
+        if response.status_code >= 400:
+            return f"HTTP check for {url} returned status {response.status_code}."
+        return None
+
+    def _auto_resolve_cleared(self, active_keys: set[str]) -> None:
+        """Close incidents whose underlying problem went away on its own.
+
+        Without this, a service that recovers leaves an open incident behind,
+        and that stale incident suppresses the alert when the same problem
+        recurs next week. Recovery of urgent-class problems (services, HTTP)
+        is texted -- the user got a call about the outage, they should hear
+        about the recovery -- while disk/memory clearing is just logged.
+        """
+        for incident in self.storage.list_incidents(status="open"):
+            if not incident.problem_key or incident.problem_key in active_keys:
+                continue
+            self.storage.resolve_incident(incident.id, status="auto_resolved")
+            logger.info("Incident #%s (%s) cleared on its own.", incident.id, incident.problem_key)
+            if incident.problem_key.startswith(("service:", "http:")):
+                try:
+                    self.agent.notifier.send_sms(
+                        f"Jarvis: incident #{incident.id} resolved on its own -- "
+                        f"{incident.description} No action needed."
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to send recovery notice for incident #%s", incident.id)
+
+    def _handle_problem(
+        self,
+        problem: str,
+        health: dict,
+        urgent: bool = False,
+        problem_key: str | None = None,
+    ) -> None:
         logger.warning("Health issue detected: %s", problem)
 
         # Each diagnosis is a standalone conversation. Otherwise the fix proposed for
@@ -125,7 +209,7 @@ class HealthMonitor:
 
         proposed_fix = self._last_proposed_command()
         incident = self.storage.create_incident(
-            description=problem, diagnosis=reply, proposed_fix=proposed_fix
+            description=problem, diagnosis=reply, proposed_fix=proposed_fix, problem_key=problem_key
         )
         self._notify_incident(incident.id, problem, proposed_fix, urgent)
 

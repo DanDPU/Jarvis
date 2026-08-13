@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     proposed_fix TEXT,
     status TEXT NOT NULL DEFAULT 'open',
     created_at REAL NOT NULL,
-    resolved_at REAL
+    resolved_at REAL,
+    problem_key TEXT
 );
 """
 
@@ -48,6 +49,11 @@ class Incident:
     status: str
     created_at: float
     resolved_at: Optional[float]
+    # Stable identity of the underlying problem (e.g. "disk", "service:nginx"),
+    # used to dedupe alerts and to auto-resolve incidents that clear up. The
+    # description is for humans and may change between checks (percentages!),
+    # so it must never be the dedup key.
+    problem_key: Optional[str] = None
 
 
 class Storage:
@@ -115,13 +121,17 @@ class Storage:
 
     # -- Incidents -----------------------------------------------------
     def create_incident(
-        self, description: str, diagnosis: Optional[str] = None, proposed_fix: Optional[str] = None
+        self,
+        description: str,
+        diagnosis: Optional[str] = None,
+        proposed_fix: Optional[str] = None,
+        problem_key: Optional[str] = None,
     ) -> Incident:
         with self._connect() as conn:
             cur = conn.execute(
-                """INSERT INTO incidents (description, diagnosis, proposed_fix, status, created_at)
-                   VALUES (?, ?, ?, 'open', ?)""",
-                (description, diagnosis, proposed_fix, time.time()),
+                """INSERT INTO incidents (description, diagnosis, proposed_fix, status, created_at, problem_key)
+                   VALUES (?, ?, ?, 'open', ?, ?)""",
+                (description, diagnosis, proposed_fix, time.time(), problem_key),
             )
             row = conn.execute("SELECT * FROM incidents WHERE id = ?", (cur.lastrowid,)).fetchone()
             return _row_to_incident(row)
@@ -153,9 +163,13 @@ class Storage:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Add columns introduced after the initial schema, for existing databases."""
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
-    if "notified" not in existing:
+    reminder_cols = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
+    if "notified" not in reminder_cols:
         conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+
+    incident_cols = {row["name"] for row in conn.execute("PRAGMA table_info(incidents)")}
+    if "problem_key" not in incident_cols:
+        conn.execute("ALTER TABLE incidents ADD COLUMN problem_key TEXT")
 
 
 def _row_to_reminder(row: sqlite3.Row) -> Reminder:
@@ -178,4 +192,5 @@ def _row_to_incident(row: sqlite3.Row) -> Incident:
         status=row["status"],
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
+        problem_key=row["problem_key"],
     )

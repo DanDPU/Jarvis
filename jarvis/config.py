@@ -54,6 +54,11 @@ class Config:
     max_history_messages: int = field(
         default_factory=lambda: int(_env("MAX_HISTORY_MESSAGES", "40") or "40")
     )
+    # Hard stop on tool-use rounds within a single turn. Weaker local models can
+    # get stuck calling tools forever; this bounds cost and CPU per request.
+    max_tool_iterations: int = field(
+        default_factory=lambda: int(_env("MAX_TOOL_ITERATIONS", "10") or "10")
+    )
 
     monitor_interval_seconds: int = field(
         default_factory=lambda: int(_env("MONITOR_INTERVAL_SECONDS", "60") or "60")
@@ -61,9 +66,17 @@ class Config:
     monitor_disk_threshold_pct: int = field(
         default_factory=lambda: int(_env("MONITOR_DISK_THRESHOLD_PCT", "90") or "90")
     )
+    monitor_memory_threshold_pct: int = field(
+        default_factory=lambda: int(_env("MONITOR_MEMORY_THRESHOLD_PCT", "90") or "90")
+    )
     monitor_services: list[str] = field(
         default_factory=lambda: [
             s.strip() for s in (_env("MONITOR_SERVICES", "") or "").split(",") if s.strip()
+        ]
+    )
+    monitor_http_urls: list[str] = field(
+        default_factory=lambda: [
+            u.strip() for u in (_env("MONITOR_HTTP_URLS", "") or "").split(",") if u.strip()
         ]
     )
 

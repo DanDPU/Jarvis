@@ -30,6 +30,13 @@ jarvis/
 works the same either way. Not every Ollama model supports tool calling; models like
 `llama3.1` and `qwen2.5` do.
 
+**What it watches:** disk usage, memory usage, systemd services, and HTTP endpoints. Each
+problem has a stable key (`disk`, `service:nginx`, `http:<url>`) that identifies it across
+checks — alerts fire once per problem, not once per check, even though the description
+("Disk usage is at 91.3%") changes every time. When a problem clears on its own the
+incident auto-resolves, so a recurrence next month alerts you again instead of being
+silently swallowed by a stale open incident.
+
 **Safety model:** the agent's shell tool always previews a command
 (`confirmed=false`, dry run) before it can run it for real. During autonomous
 monitoring, Jarvis only ever proposes a fix and stores it as an "incident" —
@@ -76,7 +83,9 @@ with the disk fix").
    - `BRAVE_SEARCH_API_KEY` — optional, enables the `web_search` tool. Get one at
      https://brave.com/search/api/.
    - `MONITOR_SERVICES` — comma-separated systemd services to watch (e.g. `nginx,postgresql`).
-   - `MONITOR_DISK_THRESHOLD_PCT` / `MONITOR_INTERVAL_SECONDS` — tune the health checks.
+   - `MONITOR_HTTP_URLS` — comma-separated URLs to ping (e.g. `https://example.com/health`).
+   - `MONITOR_DISK_THRESHOLD_PCT` / `MONITOR_MEMORY_THRESHOLD_PCT` /
+     `MONITOR_INTERVAL_SECONDS` — tune the health checks.
    - For voice mode: `VOSK_MODEL_PATH` pointing at a downloaded model from
      https://alphacephei.com/vosk/models (e.g. `vosk-model-small-en-us-0.15`), and `WAKE_WORD`
      (defaults to `jarvis`).
