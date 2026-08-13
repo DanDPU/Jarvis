@@ -17,7 +17,7 @@ class FakeAgent:
         self.prompts: list[str] = []
         self.resets = 0
         self._scripted = list(scripted_tool_calls or [])
-        self.notifier = FakeNotifier()
+        self.channel = FakeChannel()
 
     def reset(self):
         self.resets += 1
@@ -31,19 +31,19 @@ class FakeAgent:
         return "diagnosis"
 
 
-class FakeNotifier:
+class FakeChannel:
     def __init__(self, fail=False):
         self.sent: list[str] = []
         self.calls: list[str] = []
         self.fail = fail
 
-    def send_sms(self, body: str) -> str:
+    def send(self, body: str) -> str:
         if self.fail:
             raise RuntimeError("twilio down")
         self.sent.append(body)
         return "SMS sent."
 
-    def make_call(self, message: str) -> str:
+    def call(self, message: str) -> str:
         self.calls.append(message)
         return "Call placed."
 
@@ -137,7 +137,7 @@ def test_drifting_disk_percentage_does_not_reopen_the_incident(config, storage, 
         monitor.check_once()
 
     assert len(storage.list_incidents(status="open")) == 1
-    assert len(agent.notifier.sent) == 1  # alerted once, not four times
+    assert len(agent.channel.sent) == 1  # alerted once, not four times
 
 
 def test_incident_auto_resolves_when_problem_clears(config, storage, monkeypatch):
@@ -156,7 +156,7 @@ def test_incident_auto_resolves_when_problem_clears(config, storage, monkeypatch
     monitor.check_once()
 
     assert storage.get_incident(incident.id).status == "auto_resolved"
-    assert any("resolved on its own" in s for s in agent.notifier.sent)
+    assert any("resolved on its own" in s for s in agent.channel.sent)
 
 
 def test_same_problem_alerts_again_after_it_recurs(config, storage, monkeypatch):
@@ -178,7 +178,7 @@ def test_same_problem_alerts_again_after_it_recurs(config, storage, monkeypatch)
     monitor.check_once()
 
     assert len(storage.list_incidents(status="open")) == 1
-    outage_alerts = [s for s in agent.notifier.sent if "not active" in s and "resolved" not in s]
+    outage_alerts = [s for s in agent.channel.sent if "not active" in s and "resolved" not in s]
     assert len(outage_alerts) == 2
 
 
@@ -212,7 +212,7 @@ def test_disk_recovery_is_not_texted(config, storage, monkeypatch):
     monkeypatch.setattr("jarvis.monitor.get_system_health", lambda services: health_with(disk_pct=40.0))
     monitor.check_once()
 
-    assert not any("resolved on its own" in s for s in agent.notifier.sent)
+    assert not any("resolved on its own" in s for s in agent.channel.sent)
 
 
 # -- memory and HTTP checks ----------------------------------------------
@@ -279,8 +279,8 @@ def test_incident_sms_contains_id_fix_and_reply_instructions(config, storage):
     monitor._handle_problem("Service 'nginx' is not active (status: failed).", {})
 
     incident = storage.list_incidents(status="open")[0]
-    assert len(agent.notifier.sent) == 1
-    sms = agent.notifier.sent[0]
+    assert len(agent.channel.sent) == 1
+    sms = agent.channel.sent[0]
     assert f"incident #{incident.id}" in sms
     assert "systemctl restart nginx" in sms
     assert f"YES {incident.id}" in sms
@@ -292,7 +292,7 @@ def test_incident_without_fix_says_so_instead_of_yes_prompt(config, storage):
 
     monitor._handle_problem("mystery problem", {})
 
-    sms = agent.notifier.sent[0]
+    sms = agent.channel.sent[0]
     assert "couldn't determine a safe automatic fix" in sms
     assert "YES" not in sms
 
@@ -303,8 +303,8 @@ def test_urgent_problem_also_places_call(config, storage):
 
     monitor._handle_problem("Service 'nginx' is not active (status: failed).", {}, urgent=True)
 
-    assert len(agent.notifier.calls) == 1
-    assert len(agent.notifier.sent) == 1
+    assert len(agent.channel.calls) == 1
+    assert len(agent.channel.sent) == 1
 
 
 def test_service_down_is_urgent_but_disk_is_not(config, storage, monkeypatch):
@@ -318,14 +318,14 @@ def test_service_down_is_urgent_but_disk_is_not(config, storage, monkeypatch):
     monitor.check_once()
 
     # Disk (non-urgent) -> SMS only; nginx (urgent) -> SMS + call.
-    assert len(agent.notifier.sent) == 2
-    assert len(agent.notifier.calls) == 1
-    assert "nginx" in agent.notifier.calls[0]
+    assert len(agent.channel.sent) == 2
+    assert len(agent.channel.calls) == 1
+    assert "nginx" in agent.channel.calls[0]
 
 
 def test_notification_failure_does_not_lose_the_incident(config, storage):
     agent = FakeAgent()
-    agent.notifier.fail = True
+    agent.channel.fail = True
     monitor = HealthMonitor(config, storage, agent)
 
     monitor._handle_problem("disk almost full", {})
@@ -345,7 +345,7 @@ def test_due_reminder_is_sent_once(config, storage):
     monitor._check_due_reminders()
     monitor._check_due_reminders()
 
-    assert agent.notifier.sent == ["Reminder: call the ISP"]
+    assert agent.channel.sent == ["Reminder: call the ISP"]
 
 
 def test_future_reminder_is_not_sent(config, storage):
@@ -355,19 +355,19 @@ def test_future_reminder_is_not_sent(config, storage):
 
     monitor._check_due_reminders()
 
-    assert agent.notifier.sent == []
+    assert agent.channel.sent == []
 
 
 def test_failed_reminder_send_is_retried_next_pass(config, storage):
     agent = FakeAgent()
-    agent.notifier.fail = True
+    agent.channel.fail = True
     monitor = HealthMonitor(config, storage, agent)
     storage.add_reminder("water the plants", due_at=time.time() - 10)
 
     monitor._check_due_reminders()
     assert storage.list_due_reminders()  # still pending, not marked notified
 
-    agent.notifier.fail = False
+    agent.channel.fail = False
     monitor._check_due_reminders()
-    assert agent.notifier.sent == ["Reminder: water the plants"]
+    assert agent.channel.sent == ["Reminder: water the plants"]
     assert not storage.list_due_reminders()

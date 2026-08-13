@@ -17,12 +17,20 @@ either the Claude API or a free local model via Ollama. Jarvis can:
 jarvis/
   agent.py       # tool-use loop — the "brain", talks to whichever LLM backend is configured
   llm/           # swappable LLM backends: Claude API, or a local Ollama model
+  channels/      # swappable notification channels: Telegram, Twilio
+  approvals.py   # channel-neutral "YES 3" / "NO 3" / "STATUS" handling
   monitor.py     # background health checks -> diagnosis -> notify -> wait for approval
-  storage.py     # SQLite: reminders + incidents
-  cli.py         # `jarvis chat` / `jarvis listen` / `jarvis monitor`
-  tools/         # reminders, system health + guarded shell exec, web search, Twilio notify, incidents
+  logscan.py     # incremental log tailing for error patterns
+  storage.py     # SQLite: reminders, incidents, conversation memory
+  cli.py         # chat / listen / monitor / daemon / forget / telegram-id
+  tools/         # reminders, system health + guarded shell exec, web search, notify, incidents
   voice/         # wake word, speech-to-text, text-to-speech (all offline)
 ```
+
+**Notification channel:** `NOTIFY_CHANNEL=telegram` (free, two-way, and needs **no public
+endpoint** — it long-polls outward, so no reverse proxy or open ports) or `twilio` (real SMS
+and real phone calls, costs money, needs a public webhook). `auto` picks whichever you've
+configured. Both channels share one approval implementation, so they enforce identical rules.
 
 **LLM backend:** set `LLM_BACKEND=claude` (default, pay-per-use, most capable) or
 `LLM_BACKEND=ollama` (free, fully local, no API key -- runs against a model served by
@@ -121,7 +129,7 @@ with the disk fix").
 
 ## Approving fixes from your phone
 
-When the monitor finds a problem, the text it sends includes an incident number and a
+When the monitor finds a problem, the message it sends includes an incident number and a
 proposed fix:
 
 > Jarvis: Service 'nginx' is not active (status: failed). (incident #3)
@@ -133,22 +141,26 @@ to walk to a computer. **`NO 3`** dismisses it; **`STATUS`** lists everything op
 reply can only ever trigger the exact command already stored on an open incident: there is
 no way to run a new command by texting it.
 
-Setup (on top of the Twilio credentials above):
+**Telegram setup** (easiest — no public endpoint):
 
-1. Make the webhook reachable from the internet — either a reverse proxy (nginx/Caddy)
-   in front of `127.0.0.1:5005` with HTTPS, or a tunnel like ngrok while testing.
-2. Set `SMS_WEBHOOK_PUBLIC_URL` in `.env` to the exact public URL ending in `/sms`
-   (e.g. `https://your-host.example.com/sms`).
+1. Message @BotFather, `/newbot`, copy the token into `TELEGRAM_BOT_TOKEN`.
+2. Message your new bot once (Telegram blocks bots from opening a conversation).
+3. `python -m jarvis.cli telegram-id` → paste the result into `TELEGRAM_CHAT_ID`.
+4. `python -m jarvis.cli daemon` starts the listener automatically.
+
+**Twilio setup** (real SMS/calls):
+
+1. Make the webhook reachable from the internet — a reverse proxy (nginx/Caddy) in front
+   of `127.0.0.1:5005` with HTTPS, or a tunnel like ngrok while testing.
+2. Set `SMS_WEBHOOK_PUBLIC_URL` to the exact public URL ending in `/sms`.
 3. In the Twilio console: Phone Numbers → your number → Messaging → "A message comes in"
    → Webhook, POST, that same URL.
-4. Run `python -m jarvis.cli daemon` — it starts the webhook automatically when this is
-   configured.
 
-Security posture, since a text can trigger a shell command: every request must carry a
-valid Twilio signature for that exact URL (no `SMS_WEBHOOK_PUBLIC_URL` set → all requests
-rejected), and only texts from `USER_PHONE_NUMBER` are acted on — anyone else gets no
-response at all. `SMS_ALLOW_UNSIGNED=true` disables signature checks for local testing
-only; never leave it on.
+Security posture, since a reply can trigger a shell command: Twilio requests must carry a
+valid signature for that exact URL (no `SMS_WEBHOOK_PUBLIC_URL` set → all requests
+rejected, failing closed), Telegram messages must come from the configured chat id, and in
+both cases an unrecognized sender gets no response at all. `SMS_ALLOW_UNSIGNED=true`
+disables signature checks for local testing only; never leave it on.
 
 ## Running it always-on (server)
 

@@ -8,9 +8,13 @@ import sys
 import threading
 
 from jarvis.agent import JarvisAgent
+from jarvis.channels import build_channel
+from jarvis.channels.telegram_channel import TelegramChannel, extract_message
+from jarvis.channels.twilio_channel import TwilioChannel
 from jarvis.config import CONFIG
 from jarvis.monitor import HealthMonitor
 from jarvis.storage import Storage
+from jarvis.telegram_listener import TelegramListener
 
 
 # Chat and voice share one conversation, so what you type is remembered when you
@@ -69,30 +73,62 @@ def cmd_forget(args: argparse.Namespace) -> None:  # noqa: ARG001
     print(f"Cleared {removed} stored message(s). Jarvis has no memory of prior conversations.")
 
 
+def cmd_telegram_id(args: argparse.Namespace) -> None:  # noqa: ARG001
+    """Print the chat id of whoever has messaged the bot, for TELEGRAM_CHAT_ID."""
+    if not CONFIG.telegram_bot_token:
+        print("Set TELEGRAM_BOT_TOKEN in .env first (get one from @BotFather).")
+        return
+
+    channel = TelegramChannel(CONFIG.telegram_bot_token, chat_id=None)
+    print("Send your bot a message, then press Enter...")
+    input()
+
+    updates = channel.fetch_updates(offset=None, long_poll_seconds=0)
+    seen = {}
+    for update in updates:
+        message = extract_message(update)
+        if message:
+            chat_id, text = message
+            seen[chat_id] = text
+
+    if not seen:
+        print("No messages found. Message the bot directly, then run this again.")
+        return
+
+    print("\nFound these chats:")
+    for chat_id, text in seen.items():
+        print(f"  TELEGRAM_CHAT_ID={chat_id}   (last message: {text[:40]!r})")
+    print("\nPut the right one in your .env file.")
+
+
 def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
     """Headless monitor loop -- no stdin, for running under systemd."""
     storage = Storage(CONFIG.db_path)
     monitor = HealthMonitor(CONFIG, storage)
     monitor.start()
 
-    # Reply-to-approve webhook, if inbound SMS is configured.
-    if CONFIG.twilio_auth_token and (CONFIG.sms_webhook_public_url or CONFIG.sms_allow_unsigned):
-        from jarvis.sms_server import run_sms_server
-        from jarvis.tools.notify import Notifier
+    # Reply-to-approve, via whichever channel is configured.
+    log = logging.getLogger("jarvis")
+    channel = build_channel(CONFIG)
+    listener = None
 
-        notifier = Notifier(
-            CONFIG.twilio_account_sid,
-            CONFIG.twilio_auth_token,
-            CONFIG.twilio_from_number,
-            CONFIG.user_phone_number,
-        )
-        threading.Thread(
-            target=run_sms_server, args=(CONFIG, storage, notifier), daemon=True
-        ).start()
+    if isinstance(channel, TelegramChannel) and channel.configured:
+        # Long polling: no public endpoint, no reverse proxy, no open port.
+        listener = TelegramListener(storage, channel)
+        listener.start()
+    elif isinstance(channel, TwilioChannel) and channel.configured:
+        if CONFIG.sms_webhook_public_url or CONFIG.sms_allow_unsigned:
+            from jarvis.sms_server import run_sms_server
+
+            threading.Thread(
+                target=run_sms_server, args=(CONFIG, storage, channel), daemon=True
+            ).start()
+        else:
+            log.info(
+                "SMS webhook not started (set SMS_WEBHOOK_PUBLIC_URL to enable reply-to-approve)."
+            )
     else:
-        logging.getLogger("jarvis").info(
-            "SMS webhook not started (set SMS_WEBHOOK_PUBLIC_URL to enable reply-to-approve)."
-        )
+        log.info("No notification channel configured; running monitor only.")
 
     stop = threading.Event()
 
@@ -107,6 +143,8 @@ def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
         stop.wait()
     finally:
         monitor.stop()
+        if listener:
+            listener.stop()
 
 
 def cmd_monitor(args: argparse.Namespace) -> None:  # noqa: ARG001
@@ -146,6 +184,11 @@ def main() -> None:
         "forget", help="Erase stored conversation history."
     )
     forget_parser.set_defaults(func=cmd_forget)
+
+    telegram_parser = subparsers.add_parser(
+        "telegram-id", help="Find your Telegram chat id for TELEGRAM_CHAT_ID."
+    )
+    telegram_parser.set_defaults(func=cmd_telegram_id)
 
     args = parser.parse_args()
     args.func(args)

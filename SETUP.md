@@ -3,8 +3,8 @@
 Work through these in order. Each stage ends with something you can verify, so
 if a later stage misbehaves you know the earlier ones were fine.
 
-Stages 1–2 need nothing but a machine. Stage 3 needs a Twilio account, stage 4
-needs the server reachable from the internet, stage 6 needs a desktop with a
+Stages 1-2 need nothing but a machine. Stage 3 needs either a Telegram bot
+(free, two minutes) or a Twilio account. Stage 5 needs a desktop with a
 microphone.
 
 ---
@@ -77,59 +77,70 @@ and print a proposed fix. **Set the threshold back to 90 when you're done.**
 
 ---
 
-## Stage 3 — Get it reaching you
+## Stage 3 — Get it reaching you (and taking orders)
 
-Sign up at twilio.com and buy a phone number (a few dollars a month). From the
-console, add to `.env`:
+Pick **one** of these. Telegram is free and much less setup; Twilio gives you
+real phone calls at 3am.
+
+### Option A — Telegram (recommended)
+
+No public endpoint, no reverse proxy, no open ports — Jarvis polls outward.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, follow the prompts.
+   Copy the token it gives you.
+2. Put it in `.env`:
+   ```
+   NOTIFY_CHANNEL=telegram
+   TELEGRAM_BOT_TOKEN=123456:ABC-your-token-here
+   ```
+3. **Send your new bot any message** (say "hi") — Telegram won't let a bot
+   message you until you've talked to it first.
+4. Find your chat id:
+   ```bash
+   python -m jarvis.cli telegram-id
+   ```
+   Paste the `TELEGRAM_CHAT_ID=...` it prints into `.env`.
+
+**Verify:**
+```bash
+python -m jarvis.cli daemon
+```
+Message your bot `STATUS`. You should get a reply listing open incidents (or
+"No open incidents. All quiet."). Then force an incident (threshold trick from
+stage 2) and reply `YES 1` to watch it run the fix and report back.
+
+### Option B — Twilio (real SMS and phone calls)
+
+Sign up at twilio.com and buy a phone number (a few dollars a month):
 
 ```
+NOTIFY_CHANNEL=twilio
 TWILIO_ACCOUNT_SID=AC...
 TWILIO_AUTH_TOKEN=...
 TWILIO_FROM_NUMBER=+1...     # the number you bought
 USER_PHONE_NUMBER=+1...      # your cell
 ```
 
-> On a Twilio trial account you must verify your own number before it will let
-> Jarvis text you, and messages get a trial-account prefix.
+> On a Twilio trial account you must verify your own number first, and messages
+> get a trial-account prefix.
 
-**Verify:** force an incident again (threshold trick from stage 2). You should
-get a text with an incident number and a proposed fix. Put the threshold back.
+For replies to work, the webhook must be reachable from the internet:
+
+```bash
+ngrok http 5005          # quick test
+# or put nginx/Caddy in front of 127.0.0.1:5005 with HTTPS, permanently
+```
+
+Then set `SMS_WEBHOOK_PUBLIC_URL=https://your-url/sms` in `.env`, and in the
+Twilio console: Phone Numbers → your number → Messaging → "A message comes in"
+→ **Webhook**, **POST**, the same URL.
+
+**Verify:** run `python -m jarvis.cli daemon` and text the number `STATUS`.
+A 403 in the logs means the URL in `.env` doesn't exactly match what Twilio calls.
 
 ---
 
-## Stage 4 — Let it take orders by text
-
-This is what lets you reply `YES 3` instead of walking to a computer. The webhook
-has to be reachable from the internet.
-
-**Testing quickly (ngrok):**
-```bash
-ngrok http 5005
-```
-Copy the `https://` URL it prints.
-
-**Permanently:** put nginx/Caddy in front of `127.0.0.1:5005` with HTTPS.
-
-Either way, in `.env`:
-```
-SMS_WEBHOOK_PUBLIC_URL=https://your-url-here/sms
-```
-
-Then in the Twilio console: Phone Numbers → your number → Messaging →
-"A message comes in" → **Webhook**, **POST**, paste the same URL ending in `/sms`.
-
-**Verify:**
-```bash
-python -m jarvis.cli daemon
-```
-Text your Jarvis number: `STATUS`. You should get a reply listing open incidents
-(or "No open incidents. All quiet."). If you get nothing, check the daemon's log
-output — a 403 means the URL in `.env` doesn't exactly match the one Twilio is
-calling.
-
----
-
-## Stage 5 — Keep it running
+## Stage 4 — Keep it running
 
 ```bash
 sudo useradd --system --home /opt/jarvis jarvis
@@ -149,7 +160,7 @@ journalctl -u jarvis -f
 
 ---
 
-## Stage 6 — Voice, on your desktop
+## Stage 5 — Voice, on your desktop
 
 Not on the server — this needs a mic and speakers, so run it where you sit.
 
@@ -186,7 +197,10 @@ Say "jarvis", wait for "Yes?", then ask it something.
 | Symptom | Likely cause |
 |---|---|
 | `ANTHROPIC_API_KEY is not set` | `.env` missing, or you're running from a different directory |
-| Texts never arrive | Trial account without your number verified, or `USER_PHONE_NUMBER` missing the `+1` |
+| Telegram messages never arrive | You haven't messaged the bot first — Telegram blocks bots from opening a conversation |
+| `telegram-id` finds nothing | Message the bot directly (not in a group), then re-run |
+| Telegram replies do nothing | `TELEGRAM_CHAT_ID` doesn't match the chat you're writing from |
+| Texts never arrive (Twilio) | Trial account without your number verified, or `USER_PHONE_NUMBER` missing the `+1` |
 | Webhook returns 403 | `SMS_WEBHOOK_PUBLIC_URL` doesn't exactly match the URL Twilio calls |
 | Replies to texts do nothing | Texting from a number other than `USER_PHONE_NUMBER` |
 | Tool calls ignored on Ollama | Model doesn't support tool calling — try `qwen2.5` or Claude |

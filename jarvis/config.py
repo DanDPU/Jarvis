@@ -25,6 +25,13 @@ class Config:
     ollama_host: str = field(default_factory=lambda: _env("OLLAMA_HOST", "http://localhost:11434") or "http://localhost:11434")
     ollama_model: str = field(default_factory=lambda: _env("OLLAMA_MODEL", "llama3.1") or "llama3.1")
 
+    # How Jarvis reaches you: "telegram", "twilio", "none", or "auto" (use
+    # whichever is configured, preferring Telegram since it needs no public URL).
+    notify_channel: str = field(default_factory=lambda: (_env("NOTIFY_CHANNEL", "auto") or "auto").lower())
+
+    telegram_bot_token: str | None = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN"))
+    telegram_chat_id: str | None = field(default_factory=lambda: _env("TELEGRAM_CHAT_ID"))
+
     twilio_account_sid: str | None = field(default_factory=lambda: _env("TWILIO_ACCOUNT_SID"))
     twilio_auth_token: str | None = field(default_factory=lambda: _env("TWILIO_AUTH_TOKEN"))
     twilio_from_number: str | None = field(default_factory=lambda: _env("TWILIO_FROM_NUMBER"))

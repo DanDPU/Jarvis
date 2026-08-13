@@ -16,8 +16,9 @@ from jarvis.llm.ollama_backend import OllamaBackend
 from jarvis.storage import ConversationStore, Storage
 from jarvis.tools.incidents import IncidentsTool
 from jarvis.tools.incidents import TOOL_SCHEMAS as INCIDENT_SCHEMAS
-from jarvis.tools.notify import Notifier
+from jarvis.channels import build_channel
 from jarvis.tools.notify import TOOL_SCHEMAS as NOTIFY_SCHEMAS
+from jarvis.tools.notify import NotifyTool
 from jarvis.tools.reminders import RemindersTool
 from jarvis.tools.reminders import TOOL_SCHEMAS as REMINDER_SCHEMAS
 from jarvis.tools.system import SystemTool
@@ -73,12 +74,8 @@ class JarvisAgent:
         self.system_tool = SystemTool(config.monitor_services)
         self.search_tool = WebSearchTool(config.brave_search_api_key)
         self.incidents_tool = IncidentsTool(storage)
-        self.notifier = Notifier(
-            config.twilio_account_sid,
-            config.twilio_auth_token,
-            config.twilio_from_number,
-            config.user_phone_number,
-        )
+        self.channel = build_channel(config)
+        self.notify_tool = NotifyTool(self.channel)
 
         self.tool_schemas = [
             *REMINDER_SCHEMAS,
@@ -95,7 +92,7 @@ class JarvisAgent:
         for schema in SEARCH_SCHEMAS:
             self._dispatch_table[schema["name"]] = self.search_tool.dispatch
         for schema in NOTIFY_SCHEMAS:
-            self._dispatch_table[schema["name"]] = self.notifier.dispatch
+            self._dispatch_table[schema["name"]] = self.notify_tool.dispatch
         for schema in INCIDENT_SCHEMAS:
             self._dispatch_table[schema["name"]] = self.incidents_tool.dispatch
 

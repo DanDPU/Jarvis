@@ -124,7 +124,7 @@ class HealthMonitor:
         for reminder in self.storage.list_due_reminders():
             logger.info("Reminder #%s is due: %s", reminder.id, reminder.text)
             try:
-                self.agent.notifier.send_sms(f"Reminder: {reminder.text}")
+                self.agent.channel.send(f"Reminder: {reminder.text}")
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to send reminder #%s", reminder.id)
                 continue
@@ -229,7 +229,7 @@ class HealthMonitor:
             logger.info("Incident #%s (%s) cleared on its own.", incident.id, incident.problem_key)
             if incident.problem_key.startswith(("service:", "http:")):
                 try:
-                    self.agent.notifier.send_sms(
+                    self.agent.channel.send(
                         f"Jarvis: incident #{incident.id} resolved on its own -- "
                         f"{incident.description} No action needed."
                     )
@@ -302,9 +302,9 @@ class HealthMonitor:
                 "Reply STATUS to review open incidents."
             )
         try:
-            self.agent.notifier.send_sms(sms)
+            self.agent.channel.send(sms)
             if urgent:
-                self.agent.notifier.make_call(
+                self.agent.channel.call(
                     f"This is Jarvis. {problem} I've texted you the details"
                     + (
                         f" and a proposed fix. Reply yes {incident_id} to approve it."
