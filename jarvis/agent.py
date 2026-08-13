@@ -84,13 +84,34 @@ class JarvisAgent:
         for schema in INCIDENT_SCHEMAS:
             self._dispatch_table[schema["name"]] = self.incidents_tool.dispatch
 
+    def reset(self) -> None:
+        """Clear conversation history, starting a fresh conversation."""
+        self.messages = []
+
     def send(self, user_text: str) -> str:
         """Send a user message and run the tool-use loop to completion, returning Jarvis's reply."""
         self.messages.append(Msg(role="user", content=user_text))
         return self._run_loop()
 
+    def _trim_history(self) -> None:
+        """Cap history length without leaving the conversation in an invalid shape.
+
+        Tool results must stay paired with the assistant turn that requested them,
+        and the history has to start on a user turn, so after cutting from the front
+        we drop any now-orphaned leading tool/assistant messages.
+        """
+        limit = self.config.max_history_messages
+        if limit > 0 and len(self.messages) > limit:
+            self.messages = self.messages[-limit:]
+
+        # Runs unconditionally: an invalid leading shape breaks the request whether
+        # or not we were over the cap.
+        while self.messages and self.messages[0].role != "user":
+            self.messages.pop(0)
+
     def _run_loop(self) -> str:
         while True:
+            self._trim_history()
             response = self.backend.chat(SYSTEM_PROMPT, self.messages, self.tool_schemas)
             self.messages.append(Msg(role="assistant", content=response.text, tool_calls=response.tool_calls))
 

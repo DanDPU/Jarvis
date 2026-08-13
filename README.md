@@ -92,7 +92,32 @@ with the disk fix").
 
    # One-off health check pass (useful for testing/cron)
    python -m jarvis.cli monitor
+
+   # Headless monitor loop, no interactive input (what the systemd service runs)
+   python -m jarvis.cli daemon
    ```
+
+## Running it always-on (server)
+
+For Jarvis to catch a 3am problem it has to be running at 3am. `deploy/jarvis.service`
+is a systemd unit for the headless monitor:
+
+```bash
+sudo useradd --system --home /opt/jarvis jarvis     # unprivileged account to run as
+sudo cp -r . /opt/jarvis && sudo chown -R jarvis:jarvis /opt/jarvis
+sudo cp deploy/jarvis.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now jarvis
+journalctl -u jarvis -f                              # watch it
+```
+
+The unit runs as a dedicated `jarvis` user with `NoNewPrivileges` and a read-only view of
+the rest of the system. That's deliberate: Jarvis can execute shell commands you approve,
+so it should hold the least privilege that still lets it do its job. If a fix genuinely
+needs broader access, widen the unit's `ReadWritePaths` rather than running it as root.
+
+Voice mode (`listen`) is a separate, interactive thing — run it on your desktop, not as
+this service.
 
 ## Example: the autonomous flow you described
 

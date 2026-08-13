@@ -37,6 +37,12 @@ class Config:
 
     db_path: str = field(default_factory=lambda: _env("JARVIS_DB_PATH", "jarvis.db") or "jarvis.db")
 
+    # Jarvis is meant to run for days at a time, so conversation history is capped
+    # to keep context size (and API cost) bounded.
+    max_history_messages: int = field(
+        default_factory=lambda: int(_env("MAX_HISTORY_MESSAGES", "40") or "40")
+    )
+
     monitor_interval_seconds: int = field(
         default_factory=lambda: int(_env("MONITOR_INTERVAL_SECONDS", "60") or "60")
     )

@@ -21,10 +21,22 @@ logger = logging.getLogger("jarvis.monitor")
 
 
 class HealthMonitor:
-    def __init__(self, config: Config, storage: Storage, agent: JarvisAgent):
+    """Runs health checks on a background thread.
+
+    The monitor owns a JarvisAgent separate from any interactive (chat/voice)
+    agent: they run on different threads, and diagnosis turns shouldn't leak
+    into -- or race with -- the conversation the user is having.
+    """
+
+    def __init__(
+        self,
+        config: Config,
+        storage: Storage,
+        agent: JarvisAgent | None = None,
+    ):
         self.config = config
         self.storage = storage
-        self.agent = agent
+        self.agent = agent if agent is not None else JarvisAgent(config, storage)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -50,6 +62,8 @@ class HealthMonitor:
             self._stop_event.wait(self.config.monitor_interval_seconds)
 
     def check_once(self) -> None:
+        self._check_due_reminders()
+
         health = get_system_health(self.config.monitor_services)
         problems = self._find_problems(health)
         if not problems:
@@ -60,6 +74,18 @@ class HealthMonitor:
             if problem in open_descriptions:
                 continue  # already being tracked, don't spam the user again
             self._handle_problem(problem, health)
+
+    def _check_due_reminders(self) -> None:
+        for reminder in self.storage.list_due_reminders():
+            logger.info("Reminder #%s is due: %s", reminder.id, reminder.text)
+            try:
+                self.agent.notifier.send_sms(f"Reminder: {reminder.text}")
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to send reminder #%s", reminder.id)
+                continue
+            # Only mark as alerted once the notification actually went out, so a
+            # transient send failure retries on the next pass instead of going silent.
+            self.storage.mark_reminder_notified(reminder.id)
 
     def _find_problems(self, health: dict) -> list[str]:
         problems = []
@@ -76,6 +102,11 @@ class HealthMonitor:
 
     def _handle_problem(self, problem: str, health: dict) -> None:
         logger.warning("Health issue detected: %s", problem)
+
+        # Each diagnosis is a standalone conversation. Otherwise the fix proposed for
+        # an earlier incident stays in history, and _last_proposed_command can attach
+        # that stale command to this incident -- which the user could then approve.
+        self.agent.reset()
 
         diagnosis_prompt = (
             "Autonomous monitoring just detected an issue on the server. "

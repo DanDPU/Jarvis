@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS reminders (
     text TEXT NOT NULL,
     due_at REAL,
     created_at REAL NOT NULL,
-    done INTEGER NOT NULL DEFAULT 0
+    done INTEGER NOT NULL DEFAULT 0,
+    notified INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS incidents (
@@ -35,6 +36,7 @@ class Reminder:
     due_at: Optional[float]
     created_at: float
     done: bool
+    notified: bool = False
 
 
 @dataclass
@@ -53,6 +55,7 @@ class Storage:
         self.db_path = db_path
         with self._connect() as conn:
             conn.executescript(SCHEMA)
+            _migrate(conn)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -93,6 +96,23 @@ class Storage:
             cur = conn.execute("UPDATE reminders SET done = 1 WHERE id = ?", (reminder_id,))
             return cur.rowcount > 0
 
+    def list_due_reminders(self, now: Optional[float] = None) -> list[Reminder]:
+        """Open reminders whose due time has passed and that we haven't alerted on yet."""
+        now = time.time() if now is None else now
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM reminders
+                   WHERE done = 0 AND notified = 0 AND due_at IS NOT NULL AND due_at <= ?
+                   ORDER BY due_at ASC""",
+                (now,),
+            ).fetchall()
+        return [_row_to_reminder(r) for r in rows]
+
+    def mark_reminder_notified(self, reminder_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE reminders SET notified = 1 WHERE id = ?", (reminder_id,))
+            return cur.rowcount > 0
+
     # -- Incidents -----------------------------------------------------
     def create_incident(
         self, description: str, diagnosis: Optional[str] = None, proposed_fix: Optional[str] = None
@@ -131,6 +151,13 @@ class Storage:
             return cur.rowcount > 0
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the initial schema, for existing databases."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(reminders)")}
+    if "notified" not in existing:
+        conn.execute("ALTER TABLE reminders ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+
+
 def _row_to_reminder(row: sqlite3.Row) -> Reminder:
     return Reminder(
         id=row["id"],
@@ -138,6 +165,7 @@ def _row_to_reminder(row: sqlite3.Row) -> Reminder:
         due_at=row["due_at"],
         created_at=row["created_at"],
         done=bool(row["done"]),
+        notified=bool(row["notified"]),
     )
 
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
+import threading
 
 from jarvis.agent import JarvisAgent
 from jarvis.config import CONFIG
@@ -19,7 +21,9 @@ def _build_agent() -> tuple[JarvisAgent, Storage]:
 
 def cmd_chat(args: argparse.Namespace) -> None:
     agent, storage = _build_agent()
-    monitor = HealthMonitor(CONFIG, storage, agent)
+    # The monitor builds its own agent so its background thread never mutates the
+    # conversation this loop is in the middle of sending.
+    monitor = HealthMonitor(CONFIG, storage)
     if not args.no_monitor:
         monitor.start()
 
@@ -46,7 +50,7 @@ def cmd_listen(args: argparse.Namespace) -> None:  # noqa: ARG001
     from jarvis.voice.loop import run_voice_loop
 
     agent, storage = _build_agent()
-    monitor = HealthMonitor(CONFIG, storage, agent)
+    monitor = HealthMonitor(CONFIG, storage)
     monitor.start()
     try:
         run_voice_loop(CONFIG, agent)
@@ -54,9 +58,30 @@ def cmd_listen(args: argparse.Namespace) -> None:  # noqa: ARG001
         monitor.stop()
 
 
+def cmd_daemon(args: argparse.Namespace) -> None:  # noqa: ARG001
+    """Headless monitor loop -- no stdin, for running under systemd."""
+    storage = Storage(CONFIG.db_path)
+    monitor = HealthMonitor(CONFIG, storage)
+    monitor.start()
+
+    stop = threading.Event()
+
+    def handle_signal(signum, frame):  # noqa: ANN001, ARG001
+        logging.getLogger("jarvis").info("Received signal %s, shutting down.", signum)
+        stop.set()
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    try:
+        stop.wait()
+    finally:
+        monitor.stop()
+
+
 def cmd_monitor(args: argparse.Namespace) -> None:  # noqa: ARG001
-    agent, storage = _build_agent()
-    monitor = HealthMonitor(CONFIG, storage, agent)
+    storage = Storage(CONFIG.db_path)
+    monitor = HealthMonitor(CONFIG, storage)
     print(f"Running one health check pass against services: {CONFIG.monitor_services or '(none configured)'}")
     monitor.check_once()
     incidents = storage.list_incidents(status="open")
@@ -81,6 +106,11 @@ def main() -> None:
 
     monitor_parser = subparsers.add_parser("monitor", help="Run a single health-check pass and report findings.")
     monitor_parser.set_defaults(func=cmd_monitor)
+
+    daemon_parser = subparsers.add_parser(
+        "daemon", help="Run the monitor continuously with no interactive input (for systemd)."
+    )
+    daemon_parser.set_defaults(func=cmd_daemon)
 
     args = parser.parse_args()
     args.func(args)

@@ -36,3 +36,45 @@ def test_incident_lifecycle(tmp_path):
     assert resolved.status == "resolved"
     assert resolved.resolved_at is not None
     assert storage.list_incidents(status="open") == []
+
+
+def test_migration_adds_notified_column_to_existing_db(tmp_path):
+    """A database created before the `notified` column must still open."""
+    import sqlite3
+
+    db_path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE reminders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL,
+            due_at REAL,
+            created_at REAL NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO reminders (text, due_at, created_at, done) VALUES ('old task', NULL, 1.0, 0)"
+    )
+    conn.commit()
+    conn.close()
+
+    storage = Storage(db_path)
+    reminders = storage.list_reminders()
+    assert [r.text for r in reminders] == ["old task"]
+    assert reminders[0].notified is False
+
+
+def test_due_reminders_ignores_undated_and_completed(tmp_path):
+    storage = make_storage(tmp_path)
+    storage.add_reminder("no due date")
+    done = storage.add_reminder("already handled", due_at=1.0)
+    storage.complete_reminder(done.id)
+    due = storage.add_reminder("overdue", due_at=1.0)
+
+    assert [r.id for r in storage.list_due_reminders(now=100.0)] == [due.id]
+
+    storage.mark_reminder_notified(due.id)
+    assert storage.list_due_reminders(now=100.0) == []
