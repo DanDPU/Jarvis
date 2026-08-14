@@ -1,0 +1,36 @@
+[Unit]
+Description=Jarvis autonomous assistant (health monitor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# Run as an unprivileged user. Jarvis can execute shell commands you approve,
+# so give it the least privilege that still lets it do its job rather than
+# running it as root.
+User=jarvis
+Group=jarvis
+
+WorkingDirectory=/opt/jarvis
+EnvironmentFile=/opt/jarvis/.env
+ExecStart=/opt/jarvis/.venv/bin/python -m jarvis.cli daemon
+
+Restart=on-failure
+RestartSec=10s
+
+# Basic hardening. Loosen these only if a fix Jarvis needs to run actually
+# requires the access -- e.g. drop ProtectSystem if it must write outside its
+# own directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/jarvis
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=jarvis
+
+[Install]
+WantedBy=multi-user.target

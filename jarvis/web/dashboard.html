@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS</title>
+<style>
+  :root {
+    --bg: #04070c;
+    --panel: rgba(12, 20, 31, .72);
+    --edge: #16283c;
+    --edge-hot: #1f4a63;
+    --cyan: #4fd6ff;
+    --cyan-soft: rgba(79, 214, 255, .16);
+    --text: #dbe7f2;
+    --muted: #74899d;
+    --warn: #ffb454;
+    --danger: #ff6b6b;
+    --ok: #4ade80;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --ease: cubic-bezier(.22, 1, .36, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1400px 700px at 50% -15%, #0b1e2e 0%, transparent 55%),
+      radial-gradient(900px 500px at 90% 110%, #0a1a26 0%, transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow-x: hidden;
+  }
+
+  /* ---------- boot sequence ---------- */
+  #boot {
+    position: fixed; inset: 0; z-index: 100;
+    background: var(--bg);
+    display: grid; place-content: center; justify-items: center; gap: 22px;
+    transition: opacity .6s var(--ease), visibility .6s;
+  }
+  #boot.done { opacity: 0; visibility: hidden; }
+  #boot .ring {
+    width: 84px; height: 84px; border-radius: 50%;
+    border: 2px solid var(--edge-hot); border-top-color: var(--cyan);
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #boot .lines { font-family: var(--mono); font-size: 12px; color: var(--muted); min-height: 76px; }
+  #boot .lines div { opacity: 0; animation: fadeUp .4s var(--ease) forwards; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: .85; transform: none; } }
+
+  /* ---------- chrome ---------- */
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 22px; border-bottom: 1px solid var(--edge);
+    background: rgba(4, 8, 14, .8); backdrop-filter: blur(10px);
+    position: sticky; top: 0; z-index: 20;
+  }
+  .reactor {
+    width: 32px; height: 32px; border-radius: 50%; flex: none;
+    border: 2px solid var(--cyan);
+    box-shadow: 0 0 14px rgba(79,214,255,.5), inset 0 0 10px rgba(79,214,255,.25);
+    position: relative;
+  }
+  .reactor::after {
+    content: ""; position: absolute; inset: 6px; border-radius: 50%;
+    background: var(--cyan); box-shadow: 0 0 16px var(--cyan);
+    animation: pulse 2.8s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: .5; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.08); } }
+  h1 { font-size: 18px; letter-spacing: .36em; margin: 0; font-weight: 600; text-transform: uppercase; }
+
+  nav { display: flex; gap: 4px; margin-left: 18px; }
+  nav button {
+    font: inherit; font-size: 12px; letter-spacing: .12em; text-transform: uppercase;
+    background: none; border: 0; color: var(--muted); cursor: pointer;
+    padding: 8px 13px; border-radius: 7px; position: relative;
+    transition: color .2s, background .2s;
+  }
+  nav button:hover { color: var(--text); background: rgba(255,255,255,.04); }
+  nav button.active { color: var(--cyan); background: var(--cyan-soft); }
+  nav .count {
+    display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+    background: var(--warn); color: #201400; font-size: 10px; font-weight: 700;
+  }
+  nav .count:empty { display: none; }
+
+  .status {
+    margin-left: auto; font-size: 11px; color: var(--muted);
+    font-family: var(--mono); display: flex; align-items: center; gap: 7px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.live { animation: blink 2s ease-in-out infinite; }
+  .dot.off { background: var(--danger); box-shadow: 0 0 8px var(--danger); animation: none; }
+  .dot.slow { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+  @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* ---------- layout ---------- */
+  main { max-width: 1220px; margin: 0 auto; padding: 22px; }
+  .view { display: none; animation: viewIn .35s var(--ease); }
+  .view.active { display: grid; gap: 18px; }
+  @keyframes viewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  @media (min-width: 940px) {
+    .view.split { grid-template-columns: 1.2fr .8fr; align-items: start; }
+    .view.split > .stack { display: grid; gap: 18px; align-content: start; }
+  }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--edge);
+    border-radius: 13px; padding: 17px;
+    transition: border-color .3s;
+  }
+  .panel h2 {
+    margin: 0 0 14px; font-size: 11px; letter-spacing: .22em;
+    text-transform: uppercase; color: var(--cyan); font-weight: 600;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .panel h2 .sub { margin-left: auto; color: var(--muted); letter-spacing: .05em; font-weight: 400; }
+
+  /* ---------- vitals ---------- */
+  .vital { margin-bottom: 15px; }
+  .vital:last-child { margin-bottom: 0; }
+  .vital-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
+  .vital-row .val { font-family: var(--mono); font-size: 15px; font-variant-numeric: tabular-nums; }
+  .bar { height: 5px; background: #0c1725; border-radius: 3px; overflow: hidden; position: relative; }
+  .bar > i {
+    display: block; height: 100%; border-radius: 3px; background: var(--cyan);
+    box-shadow: 0 0 10px rgba(79,214,255,.55);
+    transition: width .8s var(--ease), background .4s;
+  }
+  .bar > i.warn { background: var(--warn); box-shadow: 0 0 10px rgba(255,180,84,.5); }
+  .bar > i.danger { background: var(--danger); box-shadow: 0 0 10px rgba(255,107,107,.5); }
+  .spark { display: block; width: 100%; height: 34px; margin-top: 7px; }
+  .meta-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); padding: 5px 0; }
+  .meta-row span:last-child { font-family: var(--mono); color: var(--text); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+  .chip {
+    font-family: var(--mono); font-size: 11px; padding: 4px 10px;
+    border-radius: 999px; border: 1px solid var(--edge); color: var(--muted);
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chip.up { color: var(--ok); border-color: rgba(74,222,128,.3); background: rgba(74,222,128,.07); }
+  .chip.down { color: var(--danger); border-color: rgba(255,107,107,.35); background: rgba(255,107,107,.07); }
+
+  /* ---------- incidents ---------- */
+  .incident {
+    border: 1px solid rgba(255,180,84,.22); border-left: 3px solid var(--warn);
+    border-radius: 10px; padding: 15px; margin-bottom: 12px;
+    background: rgba(38, 27, 12, .32);
+    animation: cardIn .45s var(--ease);
+  }
+  .incident.leaving { animation: cardOut .35s var(--ease) forwards; }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(-8px) scale(.985); } to { opacity: 1; transform: none; } }
+  @keyframes cardOut { to { opacity: 0; transform: translateX(24px); max-height: 0; padding: 0; margin: 0; border-width: 0; } }
+  .incident h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; line-height: 1.35; }
+  .incident .meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); margin-bottom: 10px; letter-spacing: .04em; }
+  .fix {
+    font-family: var(--mono); font-size: 12px; background: #050b13;
+    border: 1px solid var(--edge); border-radius: 7px; padding: 10px 12px;
+    margin-bottom: 12px; overflow-x: auto; white-space: pre-wrap;
+    word-break: break-word; color: var(--cyan);
+  }
+  .diagnosis { font-size: 13px; color: #a9bccd; margin-bottom: 12px; line-height: 1.55; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+  button.btn {
+    font: inherit; font-size: 13px; cursor: pointer; padding: 7px 15px;
+    border-radius: 7px; border: 1px solid var(--edge); background: #101d2b;
+    color: var(--text); transition: background .16s, border-color .16s, transform .1s;
+  }
+  button.btn:hover:not(:disabled) { background: #17293b; border-color: var(--edge-hot); }
+  button.btn:active:not(:disabled) { transform: translateY(1px); }
+  button.btn.primary { background: #0c3b4b; border-color: var(--edge-hot); color: var(--cyan); }
+  button.btn.primary:hover:not(:disabled) { background: #115063; }
+  button.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .empty { color: var(--muted); font-size: 13px; padding: 14px 0; text-align: center; }
+  .empty .big { display: block; font-size: 22px; margin-bottom: 6px; opacity: .5; }
+
+  /* ---------- lists ---------- */
+  ul.rows { list-style: none; margin: 0; padding: 0; }
+  ul.rows li {
+    font-size: 13px; padding: 9px 0; border-bottom: 1px solid var(--edge);
+    display: flex; justify-content: space-between; gap: 12px; align-items: baseline;
+    animation: cardIn .4s var(--ease);
+  }
+  ul.rows li:last-child { border-bottom: 0; }
+  ul.rows .aside { font-family: var(--mono); font-size: 11px; color: var(--muted); flex: none; }
+  ul.rows .aside.overdue { color: var(--warn); }
+  .tag {
+    font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 4px;
+    text-transform: uppercase; letter-spacing: .06em; flex: none;
+  }
+  .tag.open { background: rgba(255,180,84,.15); color: var(--warn); }
+  .tag.resolved { background: rgba(74,222,128,.13); color: var(--ok); }
+  .tag.auto_resolved { background: rgba(79,214,255,.13); color: var(--cyan); }
+  .tag.dismissed { background: rgba(255,255,255,.06); color: var(--muted); }
+
+  /* ---------- console ---------- */
+  #log { max-height: 46vh; overflow-y: auto; display: grid; gap: 10px; margin-bottom: 13px; scroll-behavior: smooth; }
+  .msg {
+    font-size: 13px; line-height: 1.6; padding: 10px 13px; border-radius: 9px;
+    white-space: pre-wrap; word-break: break-word; animation: cardIn .35s var(--ease);
+  }
+  .msg.you { background: #13202e; margin-left: 44px; }
+  .msg.jarvis { background: rgba(12, 59, 75, .35); border-left: 2px solid var(--edge-hot); margin-right: 44px; }
+  .msg.err { background: rgba(92, 29, 29, .3); border-left: 2px solid var(--danger); }
+  .msg .who {
+    display: block; font-family: var(--mono); font-size: 10px; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--muted); margin-bottom: 5px;
+  }
+  .typing { display: flex; gap: 4px; padding: 4px 0; }
+  .typing i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--cyan);
+    animation: bounce 1.3s ease-in-out infinite;
+  }
+  .typing i:nth-child(2) { animation-delay: .18s; }
+  .typing i:nth-child(3) { animation-delay: .36s; }
+  @keyframes bounce { 0%,60%,100% { opacity: .25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-4px); } }
+
+  .composer { display: flex; gap: 8px; }
+  .composer input {
+    flex: 1; font: inherit; font-size: 13px; padding: 10px 13px;
+    background: #050b13; border: 1px solid var(--edge); border-radius: 8px; color: var(--text);
+    transition: border-color .2s, box-shadow .2s;
+  }
+  .composer input:focus {
+    outline: none; border-color: var(--edge-hot);
+    box-shadow: 0 0 0 3px rgba(79,214,255,.09);
+  }
+
+  /* ---------- toasts ---------- */
+  #toasts {
+    position: fixed; right: 18px; bottom: 18px; z-index: 60;
+    display: grid; gap: 9px; max-width: min(380px, calc(100vw - 36px));
+  }
+  .toast {
+    background: #0d1826; border: 1px solid var(--edge-hot);
+    border-left: 3px solid var(--cyan); border-radius: 9px;
+    padding: 11px 14px; font-size: 13px; line-height: 1.45;
+    box-shadow: 0 10px 34px rgba(0,0,0,.55);
+    animation: toastIn .4s var(--ease);
+  }
+  .toast.leaving { animation: toastOut .3s var(--ease) forwards; }
+  .toast.warn { border-left-color: var(--warn); }
+  .toast.bad { border-left-color: var(--danger); }
+  .toast.good { border-left-color: var(--ok); }
+  .toast b { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
+  @keyframes toastIn { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
+  @keyframes toastOut { to { opacity: 0; transform: translateX(30px); } }
+
+  kbd {
+    font-family: var(--mono); font-size: 10px; padding: 1px 5px;
+    border: 1px solid var(--edge); border-bottom-width: 2px;
+    border-radius: 4px; color: var(--muted);
+  }
+  .hint { font-size: 11px; color: var(--muted); text-align: center; margin-top: 16px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body>
+
+<div id="boot">
+  <div class="ring"></div>
+  <div class="lines" id="bootlines"></div>
+</div>
+
+<header>
+  <div class="reactor"></div>
+  <h1>Jarvis</h1>
+  <nav>
+    <button data-view="overview" class="active">Overview</button>
+    <button data-view="incidents">Incidents <span class="count" id="incount"></span></button>
+    <button data-view="console">Console</button>
+    <button data-view="activity">Activity</button>
+  </nav>
+  <div class="status"><span class="dot" id="dot"></span><span id="statustext">connecting</span></div>
+</header>
+
+<main>
+  <section class="view split active" id="view-overview">
+    <div class="stack">
+      <div class="panel">
+        <h2>Vitals <span class="sub" id="vitalsub"></span></h2>
+        <div id="vitals"></div>
+        <div class="chips" id="services"></div>
+      </div>
+      <div class="panel">
+        <h2>Watching</h2>
+        <div id="watching"></div>
+      </div>
+    </div>
+    <div class="stack">
+      <div class="panel">
+        <h2>Open incidents</h2>
+        <div id="overview-incidents"></div>
+      </div>
+      <div class="panel">
+        <h2>Reminders</h2>
+        <div id="reminders"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="view" id="view-incidents">
+    <div class="panel">
+      <h2>Incidents <span class="sub">approve or dismiss</span></h2>
+      <div id="incidents"></div>
+    </div>
+  </section>
+
+  <section class="view" id="view-console">
+    <div class="panel">
+      <h2>Console <span class="sub">shares memory with voice &amp; chat</span></h2>
+      <div id="log"></div>
+      <form class="composer" id="composer">
+        <input id="message" placeholder="Ask Jarvis something…" autocomplete="off">
+        <button class="btn primary" id="send" type="submit">Send</button>
+      </form>
+      <div class="hint"><kbd>/</kbd> to focus · <kbd>1</kbd>–<kbd>4</kbd> to switch views</div>
+    </div>
+  </section>
+
+  <section class="view" id="view-activity">
+    <div class="panel">
+      <h2>Activity <span class="sub">recent incidents</span></h2>
+      <div id="activity"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toasts"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+let state = null;
+let known = { incidents: new Set(), booted: false };
+
+/* ---------------- boot ---------------- */
+const BOOT_LINES = [
+  "initialising core…",
+  "linking monitor…",
+  "restoring memory…",
+  "jarvis online.",
+];
+BOOT_LINES.forEach((line, i) => {
+  setTimeout(() => {
+    const el = document.createElement("div");
+    el.textContent = "> " + line;
+    $("bootlines").appendChild(el);
+  }, i * 260);
+});
+setTimeout(() => $("boot").classList.add("done"), BOOT_LINES.length * 260 + 420);
+
+/* ---------------- toasts ---------------- */
+function toast(title, body, kind = "") {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.innerHTML = `<b>${esc(title)}</b>${esc(body)}`;
+  $("toasts").appendChild(el);
+  setTimeout(() => {
+    el.classList.add("leaving");
+    setTimeout(() => el.remove(), 320);
+  }, 6000);
+}
+
+/* ---------------- api ---------------- */
+async function api(path, options) {
+  const res = await fetch(path, { headers: {"Content-Type": "application/json"}, ...options });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  return res.json();
+}
+
+/* ---------------- rendering ---------------- */
+function barHtml(id, label, pct, threshold) {
+  if (pct === null || pct === undefined) return "";
+  const cls = pct >= threshold ? "danger" : pct >= threshold - 10 ? "warn" : "";
+  return `<div class="vital">
+    <div class="vital-row"><span>${esc(label)}</span><span class="val" data-num="${id}">${pct}%</span></div>
+    <div class="bar"><i class="${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></i></div>
+    <svg class="spark" id="spark-${id}" preserveAspectRatio="none"></svg>
+  </div>`;
+}
+
+function sparkline(svg, values, colour) {
+  if (!svg) return;
+  const points = values.filter(v => v !== null && v !== undefined);
+  if (points.length < 2) { svg.innerHTML = ""; return; }
+  const w = 100, h = 30;
+  const max = Math.max(...points), min = Math.min(...points);
+  const flat = max - min < 0.05;
+  const span = max - min || 1;
+  const coords = points.map((v, i) => [
+    (i / (points.length - 1)) * w,
+    // A dead-flat series drawn at the axis reads as an empty chart, so centre it.
+    flat ? h / 2 : h - ((v - min) / span) * (h - 5) - 2.5,
+  ]);
+  const line = coords.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = `${line} L${w},${h} L0,${h} Z`;
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.innerHTML =
+    `<path d="${area}" fill="${colour}" opacity=".13"/>` +
+    `<path d="${line}" fill="none" stroke="${colour}" stroke-width="1.4"
+       vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+}
+
+function renderVitals() {
+  const h = state.health || {}, t = state.thresholds || {disk: 90, memory: 90};
+  $("vitals").innerHTML =
+    barHtml("disk", "Disk", h.disk?.used_pct, t.disk) +
+    barHtml("memory", "Memory", h.memory?.used_pct, t.memory) +
+    (h.disk?.free_gb !== undefined
+      ? `<div class="meta-row"><span>Free space</span><span>${h.disk.free_gb} GB</span></div>` : "") +
+    (h.load_avg
+      ? `<div class="meta-row"><span>Load average</span><span>${h.load_avg["1m"]} · ${h.load_avg["5m"]} · ${h.load_avg["15m"]}</span></div>` : "");
+
+  const hist = state.history || [];
+  sparkline($("spark-disk"), hist.map(s => s.disk), "#4fd6ff");
+  sparkline($("spark-memory"), hist.map(s => s.memory), "#4fd6ff");
+  $("vitalsub").textContent = hist.length > 1 ? `${hist.length} samples` : "";
+
+  const services = Object.entries(h.services || {});
+  $("services").innerHTML = services.map(([name, status]) => {
+    const brief = String(status).split("\n")[0].slice(0, 26);
+    const label = brief.length < String(status).length ? brief + "…" : brief;
+    return `<span class="chip ${status === "active" ? "up" : "down"}" title="${esc(status)}">${esc(name)}: ${esc(label)}</span>`;
+  }).join("") || `<span class="chip">no services configured</span>`;
+}
+
+function renderWatching() {
+  const w = state.watching || {};
+  const section = (label, items) =>
+    `<div class="meta-row"><span>${label}</span><span>${items.length || "—"}</span></div>` +
+    (items.length ? `<div class="chips" style="margin:4px 0 12px">${
+      items.map(i => `<span class="chip" title="${esc(i)}">${esc(String(i).slice(0, 30))}</span>`).join("")
+    }</div>` : "");
+  $("watching").innerHTML =
+    section("Services", w.services || []) +
+    section("Endpoints", w.urls || []) +
+    section("Log files", w.logs || []);
+}
+
+function incidentHtml(i) {
+  const fix = i.proposed_fix
+    ? `<div class="fix">$ ${esc(i.proposed_fix)}</div>
+       <div class="actions">
+         <button class="btn primary" data-action="approve" data-id="${i.id}">Run this fix</button>
+         <button class="btn" data-action="dismiss" data-id="${i.id}">Dismiss</button>
+       </div>`
+    : `<div class="diagnosis"><em>No automatic fix proposed — this one needs you.</em></div>
+       <div class="actions"><button class="btn" data-action="dismiss" data-id="${i.id}">Dismiss</button></div>`;
+  return `<div class="incident" data-id="${i.id}">
+    <h3>${esc(i.description)}</h3>
+    <div class="meta">incident #${i.id}${i.problem_key ? " · " + esc(i.problem_key) : ""} · ${new Date(i.created_at * 1000).toLocaleString()}</div>
+    ${i.diagnosis ? `<div class="diagnosis">${esc(i.diagnosis)}</div>` : ""}
+    ${fix}
+  </div>`;
+}
+
+/* Update in place, keyed by id, so unchanged cards keep their animation and
+   the browser doesn't lose focus or scroll position on every push. */
+function syncIncidents(container, incidents) {
+  if (!incidents.length) {
+    if (!container.querySelector(".empty")) {
+      container.innerHTML = `<div class="empty"><span class="big">✓</span>Nothing open. All quiet.</div>`;
+    }
+    return;
+  }
+  container.querySelector(".empty")?.remove();
+
+  const wanted = new Map(incidents.map(i => [String(i.id), i]));
+
+  for (const node of [...container.querySelectorAll(".incident")]) {
+    if (!wanted.has(node.dataset.id) && !node.classList.contains("leaving")) {
+      node.classList.add("leaving");
+      setTimeout(() => node.remove(), 360);
+    }
+  }
+  for (const [id, incident] of wanted) {
+    if (!container.querySelector(`.incident[data-id="${id}"]:not(.leaving)`)) {
+      container.insertAdjacentHTML("beforeend", incidentHtml(incident));
+    }
+  }
+}
+
+function renderReminders() {
+  const list = state.reminders || [];
+  if (!list.length) {
+    $("reminders").innerHTML = `<div class="empty">Nothing pending.</div>`;
+    return;
+  }
+  const now = Date.now() / 1000;
+  $("reminders").innerHTML = `<ul class="rows">` + list.map(r => {
+    const due = r.due_at
+      ? `<span class="aside ${r.due_at < now ? "overdue" : ""}">${new Date(r.due_at * 1000).toLocaleString()}</span>`
+      : `<span class="aside">—</span>`;
+    return `<li><span>${esc(r.text)}</span>${due}</li>`;
+  }).join("") + `</ul>`;
+}
+
+function renderActivity() {
+  const list = state.activity || [];
+  if (!list.length) {
+    $("activity").innerHTML = `<div class="empty">No incidents recorded yet.</div>`;
+    return;
+  }
+  $("activity").innerHTML = `<ul class="rows">` + list.map(a => `
+    <li>
+      <span>${esc(a.description)}</span>
+      <span class="tag ${esc(a.status)}">${esc(a.status.replace("_", " "))}</span>
+      <span class="aside">${new Date((a.resolved_at || a.created_at) * 1000).toLocaleString()}</span>
+    </li>`).join("") + `</ul>`;
+}
+
+function render() {
+  renderVitals();
+  renderWatching();
+  syncIncidents($("incidents"), state.incidents);
+  syncIncidents($("overview-incidents"), state.incidents);
+  renderReminders();
+  renderActivity();
+
+  const open = state.incidents.length;
+  $("incount").textContent = open || "";
+  document.title = open ? `(${open}) JARVIS` : "JARVIS";
+
+  // Announce anything that appeared while you were looking elsewhere.
+  if (known.booted) {
+    for (const incident of state.incidents) {
+      if (!known.incidents.has(incident.id)) {
+        toast("New incident", incident.description, "warn");
+      }
+    }
+  }
+  known.incidents = new Set(state.incidents.map(i => i.id));
+  known.booted = true;
+}
+
+function setStatus(kind, text) {
+  $("dot").className = "dot " + kind;
+  $("statustext").textContent = text;
+}
+
+/* ---------------- live updates ---------------- */
+let pollTimer = null;
+
+function startPolling() {
+  if (pollTimer) return;
+  setStatus("slow", "polling");
+  const tick = async () => {
+    try {
+      state = await api("/api/state");
+      render();
+      setStatus("slow", "polling · " + new Date().toLocaleTimeString());
+    } catch (err) {
+      setStatus("off", err.message);
+    }
+  };
+  tick();
+  pollTimer = setInterval(tick, 5000);
+}
+
+function startStream() {
+  let source;
+  try {
+    source = new EventSource("/api/events");
+  } catch {
+    return startPolling();
+  }
+  let opened = false;
+
+  source.addEventListener("state", (event) => {
+    opened = true;
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    state = JSON.parse(event.data);
+    render();
+    setStatus("live", "live · " + new Date().toLocaleTimeString());
+  });
+
+  source.onerror = () => {
+    setStatus("off", "reconnecting…");
+    // EventSource retries on its own; fall back to polling if it never connected.
+    if (!opened) { source.close(); startPolling(); }
+  };
+}
+
+/* ---------------- interaction ---------------- */
+function switchView(name) {
+  document.querySelectorAll("nav button").forEach(b =>
+    b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll(".view").forEach(v =>
+    v.classList.toggle("active", v.id === "view-" + name));
+  location.hash = name;
+  if (name === "console") setTimeout(() => $("message").focus(), 60);
+}
+
+document.querySelector("nav").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-view]");
+  if (button) switchView(button.dataset.view);
+});
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const {action, id} = button.dataset;
+
+  if (action === "approve" &&
+      !confirm(`Run the proposed fix for incident #${id}?\n\nThis executes the command on your server.`)) return;
+
+  button.closest(".actions").querySelectorAll("button").forEach(b => b.disabled = true);
+  button.textContent = action === "approve" ? "Running…" : "Dismissing…";
+
+  try {
+    const result = await api(`/api/incidents/${id}/${action}`, {method: "POST"});
+    if (action === "approve") {
+      toast(`Incident #${id}`, "Fix executed.", "good");
+      addMessage("jarvis", `Incident #${id} fix finished:\n${result.output}`);
+    } else {
+      toast(`Incident #${id}`, "Dismissed.", "");
+    }
+  } catch (err) {
+    toast(`Incident #${id}`, err.message, "bad");
+  }
+  try { state = await api("/api/state"); render(); } catch {}
+});
+
+function addMessage(kind, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + kind;
+  const who = kind === "you" ? "You" : kind === "err" ? "Error" : "Jarvis";
+  el.innerHTML = `<span class="who">${who}</span>`;
+  el.appendChild(document.createTextNode(text));
+  $("log").appendChild(el);
+  $("log").scrollTop = $("log").scrollHeight;
+  return el;
+}
+
+$("composer").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("message");
+  const text = input.value.trim();
+  if (!text) return;
+
+  addMessage("you", text);
+  input.value = "";
+  $("send").disabled = true;
+
+  const pending = document.createElement("div");
+  pending.className = "msg jarvis";
+  pending.innerHTML = `<span class="who">Jarvis</span><span class="typing"><i></i><i></i><i></i></span>`;
+  $("log").appendChild(pending);
+  $("log").scrollTop = $("log").scrollHeight;
+
+  try {
+    const {reply} = await api("/api/chat", {method: "POST", body: JSON.stringify({message: text})});
+    pending.remove();
+    addMessage("jarvis", reply);
+  } catch (err) {
+    pending.remove();
+    addMessage("err", err.message);
+  }
+  $("send").disabled = false;
+  input.focus();
+});
+
+document.addEventListener("keydown", (event) => {
+  const typing = ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
+  if (event.key === "/" && !typing) {
+    event.preventDefault();
+    switchView("console");
+  } else if (!typing && ["1","2","3","4"].includes(event.key)) {
+    switchView(["overview","incidents","console","activity"][+event.key - 1]);
+  } else if (event.key === "Escape" && typing) {
+    document.activeElement.blur();
+  }
+});
+
+if (location.hash) switchView(location.hash.slice(1));
+startStream();
+</script>
+</body>
+</html>
