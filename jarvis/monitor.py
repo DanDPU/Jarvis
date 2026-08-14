@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import requests
 
 from jarvis.agent import JarvisAgent
+from jarvis.channels import build_channel
 from jarvis.config import Config
 from jarvis.logscan import LogScanner
 from jarvis.storage import Storage
@@ -60,14 +61,42 @@ class HealthMonitor:
         config: Config,
         storage: Storage,
         agent: JarvisAgent | None = None,
+        channel=None,
     ):
         self.config = config
         self.storage = storage
-        self.agent = agent if agent is not None else JarvisAgent(config, storage)
+        # The agent is built on first use, not at startup: without it Jarvis can
+        # still detect problems and tell you about them, and losing that too
+        # because an API key is missing or expired would be the worse failure.
+        self._agent = agent
+        self._agent_tried = agent is not None
+        self._agent_error: str | None = None
+        # Notifications don't depend on the LLM, so the channel is owned here
+        # rather than reached through the agent.
+        if channel is not None:
+            self.channel = channel
+        elif agent is not None:
+            self.channel = agent.channel
+        else:
+            self.channel = build_channel(config)
         self.log_scanner = LogScanner(storage, config.monitor_log_patterns)
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._prime_new_logs()
+
+    @property
+    def agent(self) -> JarvisAgent | None:
+        """The diagnosis agent, built on first use. None if it can't be built."""
+        if not self._agent_tried:
+            self._agent_tried = True
+            try:
+                self._agent = JarvisAgent(self.config, self.storage)
+            except Exception as exc:  # noqa: BLE001
+                self._agent_error = str(exc)
+                logger.warning(
+                    "No LLM available, so incidents will be reported without a diagnosis: %s", exc
+                )
+        return self._agent
 
     def _prime_new_logs(self) -> None:
         """Start watching each log from its current end, so the first check
@@ -124,7 +153,7 @@ class HealthMonitor:
         for reminder in self.storage.list_due_reminders():
             logger.info("Reminder #%s is due: %s", reminder.id, reminder.text)
             try:
-                self.agent.channel.send(f"Reminder: {reminder.text}")
+                self.channel.send(f"Reminder: {reminder.text}")
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to send reminder #%s", reminder.id)
                 continue
@@ -229,7 +258,7 @@ class HealthMonitor:
             logger.info("Incident #%s (%s) cleared on its own.", incident.id, incident.problem_key)
             if incident.problem_key.startswith(("service:", "http:")):
                 try:
-                    self.agent.channel.send(
+                    self.channel.send(
                         f"Jarvis: incident #{incident.id} resolved on its own -- "
                         f"{incident.description} No action needed."
                     )
@@ -246,10 +275,22 @@ class HealthMonitor:
     ) -> None:
         logger.warning("Health issue detected: %s", problem)
 
+        agent = self.agent
+        if agent is None:
+            # No LLM: still record and report the problem, just without advice.
+            incident = self.storage.create_incident(
+                description=problem,
+                diagnosis=f"No diagnosis available: {self._agent_error}",
+                proposed_fix=None,
+                problem_key=problem_key,
+            )
+            self._notify_incident(incident.id, problem, None, urgent)
+            return
+
         # Each diagnosis is a standalone conversation. Otherwise the fix proposed for
         # an earlier incident stays in history, and _last_proposed_command can attach
         # that stale command to this incident -- which the user could then approve.
-        self.agent.reset()
+        agent.reset()
 
         diagnosis_prompt = (
             "Autonomous monitoring just detected an issue on the server. "
@@ -275,7 +316,7 @@ class HealthMonitor:
             "plan -- never confirmed=true). Do NOT send any notifications yourself; the "
             "monitoring system alerts the user and handles their approval."
         )
-        reply = self.agent.send(diagnosis_prompt)
+        reply = agent.send(diagnosis_prompt)
 
         proposed_fix = self._last_proposed_command()
         incident = self.storage.create_incident(
@@ -302,9 +343,9 @@ class HealthMonitor:
                 "Reply STATUS to review open incidents."
             )
         try:
-            self.agent.channel.send(sms)
+            self.channel.send(sms)
             if urgent:
-                self.agent.channel.call(
+                self.channel.call(
                     f"This is Jarvis. {problem} I've texted you the details"
                     + (
                         f" and a proposed fix. Reply yes {incident_id} to approve it."
@@ -316,7 +357,7 @@ class HealthMonitor:
             logger.exception("Failed to notify the user about incident #%s", incident_id)
 
     def _last_proposed_command(self) -> str | None:
-        for message in reversed(self.agent.messages):
+        for message in reversed(self._agent.messages if self._agent else []):
             if message.role != "assistant":
                 continue
             for tc in message.tool_calls:

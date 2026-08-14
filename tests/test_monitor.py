@@ -371,3 +371,47 @@ def test_failed_reminder_send_is_retried_next_pass(config, storage):
     monitor._check_due_reminders()
     assert agent.channel.sent == ["Reminder: water the plants"]
     assert not storage.list_due_reminders()
+
+
+# -- degraded mode (no LLM configured) ------------------------------------
+
+
+def test_monitor_still_reports_problems_without_an_llm(config, storage, monkeypatch):
+    """Losing diagnosis is acceptable; losing the alert entirely is not."""
+    config.anthropic_api_key = None
+    channel = FakeChannel()
+    monitor = HealthMonitor(config, storage, channel=channel)
+    monkeypatch.setattr("jarvis.monitor.get_system_health", lambda s: health_with(disk_pct=95.0))
+
+    monitor.check_once()
+
+    incidents = storage.list_incidents(status="open")
+    assert len(incidents) == 1
+    assert incidents[0].proposed_fix is None
+    assert "No diagnosis available" in incidents[0].diagnosis
+    assert len(channel.sent) == 1
+
+
+def test_monitor_builds_its_agent_lazily(config, storage, monkeypatch):
+    """Constructing the monitor must not require a working LLM."""
+    built = []
+    monkeypatch.setattr(
+        "jarvis.monitor.JarvisAgent",
+        lambda cfg, st: built.append(1) or FakeAgent(),
+    )
+    monitor = HealthMonitor(config, storage, channel=FakeChannel())
+    assert built == []  # not built at construction
+    assert monitor.agent is not None
+    assert built == [1]
+    monitor.agent  # cached, not rebuilt
+    assert built == [1]
+
+
+def test_reminders_still_fire_without_an_llm(config, storage):
+    config.anthropic_api_key = None
+    channel = FakeChannel()
+    monitor = HealthMonitor(config, storage, channel=channel)
+    storage.add_reminder("water the plants", due_at=time.time() - 10)
+
+    monitor._check_due_reminders()
+    assert channel.sent == ["Reminder: water the plants"]

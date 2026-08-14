@@ -80,11 +80,25 @@ def create_app(config: Config, storage: Storage, agent: JarvisAgent | None = Non
     health_cache = HealthCache(config)
     history = MetricHistory()
 
-    # One agent for the browser, sharing the conversation with chat and voice so
-    # the dashboard isn't a separate personality with its own memory.
-    chat_agent = agent if agent is not None else JarvisAgent(config, storage, conversation_id="user")
+    # The agent is built lazily: the dashboard is useful for watching a machine
+    # even with no LLM configured, and failing to start over a missing API key
+    # would be a poor trade. Chat degrades with an explanation instead.
+    agent_state = {"agent": agent, "error": None, "tried": agent is not None}
     # JarvisAgent mutates conversation state, so serialize browser requests.
     agent_lock = threading.Lock()
+
+    def get_agent():
+        """Returns (agent, error_message)."""
+        if not agent_state["tried"]:
+            agent_state["tried"] = True
+            try:
+                # Shares the conversation with CLI and voice, so the dashboard
+                # isn't a separate personality with its own memory.
+                agent_state["agent"] = JarvisAgent(config, storage, conversation_id="user")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Chat unavailable: %s", exc)
+                agent_state["error"] = str(exc)
+        return agent_state["agent"], agent_state["error"]
 
     def sample_metrics() -> None:
         while True:
@@ -179,6 +193,9 @@ def create_app(config: Config, storage: Storage, agent: JarvisAgent | None = Non
         message = (request.json or {}).get("message", "").strip()
         if not message:
             return jsonify({"error": "empty message"}), 400
+        chat_agent, error = get_agent()
+        if chat_agent is None:
+            return jsonify({"error": f"Chat is unavailable. {error}"}), 503
         with agent_lock:
             reply = chat_agent.send(message)
         return jsonify({"reply": reply})

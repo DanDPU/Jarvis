@@ -280,3 +280,25 @@ def test_event_stream_sends_state(config, storage):
 def test_event_stream_requires_the_token(config, storage):
     config.web_token = TOKEN
     assert client_for(config, storage).get("/api/events").status_code == 401
+
+
+# -- degraded mode (no LLM configured) ------------------------------------
+
+
+def test_dashboard_serves_without_an_api_key(config, storage):
+    """Watching a machine shouldn't require billing to be set up."""
+    config.anthropic_api_key = None
+    app = create_app(config, storage)  # must not raise
+
+    client = app.test_client()
+    assert client.get("/").status_code == 200
+    assert client.get("/api/state").status_code == 200
+
+
+def test_chat_reports_why_it_is_unavailable(config, storage):
+    config.anthropic_api_key = None
+    client = create_app(config, storage).test_client()
+
+    resp = client.post("/api/chat", json={"message": "hello"})
+    assert resp.status_code == 503
+    assert "ANTHROPIC_API_KEY" in resp.get_json()["error"]
